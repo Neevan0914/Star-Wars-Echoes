@@ -187,6 +187,7 @@ export class SaberTrail {
   private color: THREE.Color;
   intensity = 0;
   private geo: THREE.BufferGeometry;
+  private primed = false;
 
   constructor(scene: THREE.Scene, color: number, segments = 16) {
     this.n = segments;
@@ -216,6 +217,10 @@ export class SaberTrail {
 
   /** Push the current blade sample; `active` controls visibility strength (0..1). */
   update(base: THREE.Vector3, tip: THREE.Vector3, active: number, dt: number) {
+    if (!this.primed) {
+      this.primed = true;
+      for (let i = 0; i < this.n; i++) { this.base[i].copy(base); this.tip[i].copy(tip); }
+    }
     this.intensity += (active - this.intensity) * Math.min(1, dt * (active > this.intensity ? 30 : 10));
     // shift history
     const b0 = this.base.pop()!, t0 = this.tip.pop()!;

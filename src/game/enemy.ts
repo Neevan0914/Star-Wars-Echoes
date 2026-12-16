@@ -62,6 +62,7 @@ export abstract class Enemy {
   }
 
   protected moveToward(dirX: number, dirZ: number, speed: number, dt: number) {
+    if (this.world0) [dirX, dirZ] = this.world0.steer(this.pos, dirX, dirZ);
     const l = Math.hypot(dirX, dirZ) || 1;
     this.vel.x += ((dirX / l) * speed - this.vel.x) * Math.min(1, dt * 8);
     this.vel.z += ((dirZ / l) * speed - this.vel.z) * Math.min(1, dt * 8);
@@ -168,7 +169,10 @@ export abstract class Enemy {
     for (let i = 0; i < drops; i++) w.spawnPickup(Math.random() < 0.5 ? 'health' : 'force', this.pos);
   }
 
+  protected world0: CombatWorld | null = null;
+
   update(dt: number, w: CombatWorld) {
+    this.world0 = w;
     this.stateT += dt;
     if (!this.alive) {
       this.deadT += dt;

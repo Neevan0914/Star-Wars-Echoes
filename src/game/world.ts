@@ -91,6 +91,13 @@ export class Projectile {
       this.vel.lerp(_v, Math.min(1, dt * 0.9));
       if (Math.random() < 0.6) w.fx.glow.emit({ pos: this.pos, vel: new THREE.Vector3(rand(-0.3, 0.3), rand(-0.3, 0.3), rand(-0.3, 0.3)), life: 0.35, size: 0.2, color: new THREE.Color(0xc04dff).multiplyScalar(1.5) });
     }
+    if (this.friendly && this.owner && this.owner.alive) {
+      // deflected shots home in on whoever fired them
+      const o = this.owner.pos;
+      const sp = this.vel.length();
+      _v.set(o.x - this.pos.x, o.y + this.owner.height * 0.6 - this.pos.y, o.z - this.pos.z).normalize().multiplyScalar(sp);
+      this.vel.lerp(_v, Math.min(1, dt * 10)).setLength(sp);
+    }
     if (this.kind === 'saber') {
       this.mesh.rotation.y += dt * 22;
       if (!this.returning && (this.t > 0.75)) this.returning = true;
@@ -218,6 +225,8 @@ export interface WorldOpts {
   groundAt: (x: number, z: number) => number;
   constrain: (p: THREE.Vector3, r: number) => void;
   footColor: number | null;
+  /** Optional obstacle avoidance: adjusts a desired XZ direction. */
+  steer?: (p: THREE.Vector3, dx: number, dz: number) => [number, number];
 }
 
 /** Shared gameplay simulation: player, enemies, projectiles, pickups, hit-stop and time scale. */
@@ -235,6 +244,7 @@ export class CombatWorld {
   groundAt: (x: number, z: number) => number;
   constrain: (p: THREE.Vector3, r: number) => void;
   footColor: number | null;
+  steer: (p: THREE.Vector3, dx: number, dz: number) => [number, number];
   bossLights: THREE.PointLight[] = [];
   onPlayerDeath: () => void = () => {};
   onEnemyKilled: (e: Enemy) => void = () => {};
@@ -245,6 +255,7 @@ export class CombatWorld {
     this.groundAt = opts.groundAt;
     this.constrain = opts.constrain;
     this.footColor = opts.footColor;
+    this.steer = opts.steer ?? ((_p, dx, dz) => [dx, dz]);
     player.footColor = opts.footColor;
     for (let i = 0; i < 2; i++) {
       const l = new THREE.PointLight(0xff2020, 0, 7, 2);

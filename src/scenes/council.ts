@@ -71,7 +71,7 @@ export class CouncilScene implements GameScene {
       constrain: (p, r) => this.constrain(p, r),
       footColor: null,
     });
-    this.player.place(new THREE.Vector3(0, 0, 13), Math.PI);
+    this.player.place(new THREE.Vector3(0, 0, 9.4), Math.PI);
     this.cam.snapBehind(Math.PI);
     this.cam.pitch = 0.22;
 
@@ -462,6 +462,10 @@ export class CouncilScene implements GameScene {
       c.lookAt(this.cineLook);
     } else {
       this.cam.update(dt, this.world.inputLocked ? null : inp, this.player.pos, 1.55);
+      // keep the camera inside the chamber walls
+      const c = this.camera.position;
+      const r = Math.hypot(c.x, c.z);
+      if (r > 14.2 && !(Math.abs(c.x) < 1.2 && c.z > 0)) { c.x *= 14.2 / r; c.z *= 14.2 / r; this.camera.lookAt(this.cam.focus); }
       this.cineLook.copy(this.cam.focus);
     }
   }

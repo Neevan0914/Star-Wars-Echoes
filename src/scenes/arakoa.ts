@@ -3,12 +3,14 @@ import type { Ctx, GameScene } from './types';
 import { Player } from '../game/player';
 import { CombatWorld } from '../game/world';
 import { FollowCamera } from '../game/camera';
-import { BlobShadow, Effects } from '../game/vfx';
+import { Effects } from '../game/vfx';
 import { Apprentice, Enemy, Scavenger, Vexion } from '../game/enemy';
 import { Noise, mulberry32 } from '../core/noise';
 import { adobeTex, clothTex, leatherTex, pbr, rustTex, sandTex, sandstoneTex, slateTex, withRepeat } from '../core/textures';
 import { markBloom } from '../core/renderer';
 import { buildShip, makeLights, makeSky, setEngineGlow } from './env';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { blobShadowTex } from '../core/textures';
 import { sfx } from '../core/audio';
 import { clamp, rand, smoothstep } from '../core/math';
 
@@ -89,6 +91,7 @@ export class ArakoaScene implements GameScene {
     this.buildTerrain();
     this.buildZones();
     this.buildRocks();
+    this.flushBatches();
 
     this.player = new Player(s, ctx.look);
     this.player.reset(ctx.stats);
@@ -96,6 +99,7 @@ export class ArakoaScene implements GameScene {
       groundAt: (x, z) => this.heightAt(x, z),
       constrain: (p, r) => this.constrain(p, r),
       footColor: SAND,
+      steer: (p, dx, dz) => this.steer(p, dx, dz),
     });
     this.world.onPlayerDeath = () => this.onDeath();
     this.world.onEnemyKilled = (e) => this.onKill(e);
@@ -171,6 +175,26 @@ export class ArakoaScene implements GameScene {
     }
   }
 
+  /** Bend a desired direction around prop colliders ahead (simple feeler steering). */
+  private steer(p: THREE.Vector3, dx: number, dz: number): [number, number] {
+    const l = Math.hypot(dx, dz);
+    if (l < 1e-5) return [dx, dz];
+    const fx = dx / l, fz = dz / l;
+    let sx = 0, sz = 0;
+    for (const c of this.colliders) {
+      const rx = c.x - p.x, rz = c.z - p.z;
+      const ahead = rx * fx + rz * fz;
+      if (ahead < 0 || ahead > 5 + c.r) continue;
+      const lat = rx * -fz + rz * fx; // signed lateral offset (left +)
+      const clear = c.r + 0.9;
+      if (Math.abs(lat) > clear) continue;
+      const k = (1 - Math.abs(lat) / clear) * (1 - ahead / (5 + c.r)) * 2.5;
+      const side = lat >= 0 ? -1 : 1; // steer away from the obstacle's side
+      sx += -fz * side * k; sz += fx * side * k;
+    }
+    return [fx + sx, fz + sz];
+  }
+
   // ------------------------------------------------------------------ world building
   private buildTerrain() {
     const W = 380, H = 440, cx = 0, cz = -115;
@@ -217,16 +241,50 @@ export class ArakoaScene implements GameScene {
 
   private rockMat = pbr(withRepeat(sandstoneTex(), 2, 2), { color: 0xd8b090, bump: 1.6 });
 
+  private rockBatch: THREE.BufferGeometry[] = [];
+  private blobBatch: THREE.BufferGeometry[] = [];
+  private mesaBatch: THREE.BufferGeometry[] = [];
+  private _m = new THREE.Matrix4();
+
+  /** Static contact shadow, batched into one draw call. */
+  private staticBlob(x: number, y: number, z: number, size: number) {
+    const g = new THREE.PlaneGeometry(size, size);
+    g.rotateX(-Math.PI / 2);
+    g.translate(x, y + 0.03, z);
+    this.blobBatch.push(g);
+  }
+
   private addRock(x: number, z: number, sx: number, sy: number, sz: number, collide = false, shadowBlob = true) {
-    const m = new THREE.Mesh(this.makeRock(rand(0, 100), sx, sy, sz, sx > 6 ? 3 : 2), this.rockMat);
+    const g = this.makeRock(rand(0, 100), sx, sy, sz, sx > 6 ? 3 : 2);
     const y = this.heightAt(x, z);
-    m.position.set(x, y - sy * 0.15, z);
-    m.rotation.y = rand(0, Math.PI * 2);
-    m.castShadow = true; m.receiveShadow = true;
-    this.scene.add(m);
+    this._m.compose(new THREE.Vector3(x, y - sy * 0.15, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rand(0, Math.PI * 2), 0)), new THREE.Vector3(1, 1, 1));
+    g.applyMatrix4(this._m);
+    this.rockBatch.push(g.index ? g.toNonIndexed() : g);
     if (collide) this.colliders.push({ x, z, r: Math.max(sx, sz) * 0.85 });
-    if (shadowBlob) new BlobShadow(this.scene, Math.max(sx, sz) * 2.6, 0.55).set(x, y, z);
-    return m;
+    if (shadowBlob) this.staticBlob(x, y, z, Math.max(sx, sz) * 2.6);
+  }
+
+  private flushBatches() {
+    if (this.rockBatch.length) {
+      const rocks = new THREE.Mesh(mergeGeometries(this.rockBatch), this.rockMat);
+      rocks.castShadow = true; rocks.receiveShadow = true;
+      this.scene.add(rocks);
+      this.rockBatch.forEach((g) => g.dispose());
+      this.rockBatch = [];
+    }
+    if (this.mesaBatch.length) {
+      // distant silhouettes: no shadow casting (they sit far outside the play space)
+      const mesas = new THREE.Mesh(mergeGeometries(this.mesaBatch), this.rockMat);
+      mesas.receiveShadow = false;
+      this.scene.add(mesas);
+      this.mesaBatch = [];
+    }
+    if (this.blobBatch.length) {
+      const blobs = new THREE.Mesh(mergeGeometries(this.blobBatch), new THREE.MeshBasicMaterial({ map: blobShadowTex(), transparent: true, depthWrite: false, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+      blobs.renderOrder = 1;
+      this.scene.add(blobs);
+      this.blobBatch = [];
+    }
   }
 
   private buildRocks() {
@@ -254,9 +312,8 @@ export class ArakoaScene implements GameScene {
         p.setXYZ(k, vx * n, vy, vz * n);
       }
       g.computeVertexNormals();
-      const m = new THREE.Mesh(g, this.rockMat);
-      m.position.set(x, this.heightAt(x, z) + h / 2 - 6, z);
-      this.scene.add(m);
+      g.translate(x, this.heightAt(x, z) + h / 2 - 6, z);
+      this.mesaBatch.push(g.toNonIndexed());
     }
     // scattered small rocks inside the playable area (with contact shadows)
     for (let i = 0; i < 70; i++) {
@@ -286,7 +343,7 @@ export class ArakoaScene implements GameScene {
     ring.position.copy(bp).setY(bp.y + 0.05);
     markBloom(ring);
     this.scene.add(col, crystal, ring);
-    new BlobShadow(this.scene, 1.1, 0.6).set(bp.x, bp.y, bp.z);
+    this.staticBlob(bp.x, bp.y, bp.z, 1.1);
     this.colliders.push({ x: bp.x, z: bp.z, r: 0.4 });
     z.beacon = { crystal, ring, lit: false };
   }
@@ -362,7 +419,7 @@ export class ArakoaScene implements GameScene {
     m.position.set(x, y + 0.45 * s, z); m.rotation.y = rot;
     m.castShadow = true; m.receiveShadow = true;
     this.scene.add(m);
-    new BlobShadow(this.scene, 1.9 * s, 0.6).set(x, y, z);
+    this.staticBlob(x, y, z, 1.9 * s);
     this.colliders.push({ x, z, r: 0.7 * s });
   }
 
@@ -374,7 +431,7 @@ export class ArakoaScene implements GameScene {
     this.ship = ship;
     setEngineGlow(ship, 0.15);
     this.scene.add(ship);
-    new BlobShadow(this.scene, 12, 0.5).set(x, this.heightAt(x, z), z);
+    this.staticBlob(x, this.heightAt(x, z), z, 12);
     this.colliders.push({ x, z, r: 2.4 }, { x: x - 3 * Math.cos(0.6), z: z - 3 * Math.sin(0.6), r: 1.8 }, { x: x + 3 * Math.cos(0.6), z: z + 3 * Math.sin(0.6), r: 1.8 });
     this.crate(3, 10, 0.9, 0.3); this.crate(4.2, 11.2, 0.7, 1.1);
   }
@@ -398,7 +455,7 @@ export class ArakoaScene implements GameScene {
     hull.position.set(hx, this.heightAt(hx, hz) - 1.2, hz);
     hull.rotation.set(0.05, -0.9, 0.12);
     s.add(hull);
-    new BlobShadow(s, 20, 0.55).set(hx, this.heightAt(hx, hz), hz);
+    this.staticBlob(hx, this.heightAt(hx, hz), hz, 20);
     const dir = new THREE.Vector2(Math.cos(0.9), Math.sin(0.9));
     for (let k = -2; k <= 2; k++) this.colliders.push({ x: hx + dir.x * k * 3, z: hz + dir.y * k * 3, r: 4.2 });
     // tents
@@ -414,7 +471,7 @@ export class ArakoaScene implements GameScene {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 4, 6), pbr(leatherTex(), { color: 0x5a3c26 }));
       pole.position.set(x, y + 2, z);
       s.add(tent, pole);
-      new BlobShadow(s, 6.5, 0.5).set(x, y, z);
+      this.staticBlob(x, y, z, 6.5);
       this.colliders.push({ x, z, r: 2.3 });
     });
     // campfire embers (hazard-bright)
@@ -442,7 +499,7 @@ export class ArakoaScene implements GameScene {
       const dish = new THREE.Mesh(new THREE.SphereGeometry(1.2, 12, 6, 0, Math.PI * 2, 0, 1.2), rust);
       dish.position.set(x, y + 6.2, z); dish.rotation.x = 0.6; dish.castShadow = true;
       s.add(tw, dish);
-      new BlobShadow(s, 2.6, 0.6).set(x, y, z);
+      this.staticBlob(x, y, z, 2.6);
       this.colliders.push({ x, z, r: 0.9 });
     }
   }
@@ -483,7 +540,7 @@ export class ArakoaScene implements GameScene {
           s.add(chunk);
           this.colliders.push({ x: chunk.position.x, z: chunk.position.z, r: 1.1 });
         }
-        new BlobShadow(s, 3.4, 0.6).set(x, y, z);
+        this.staticBlob(x, y, z, 3.4);
         this.colliders.push({ x, z, r: 1.05 });
       }
     }
@@ -534,7 +591,7 @@ export class ArakoaScene implements GameScene {
       markBloom(cr);
       this.crystals.push(cr);
       s.add(ob, cr);
-      new BlobShadow(s, 3.6, 0.6).set(x, y, z);
+      this.staticBlob(x, y, z, 3.6);
       this.colliders.push({ x, z, r: 1.2 });
     }
     // altar
@@ -546,7 +603,7 @@ export class ArakoaScene implements GameScene {
     holo.name = 'holocron';
     markBloom(holo);
     s.add(altar, holo);
-    new BlobShadow(s, 5, 0.6).set(c.x, ay, c.y - 14);
+    this.staticBlob(c.x, ay, c.y - 14, 5);
     this.colliders.push({ x: c.x - 1.2, z: c.y - 14, r: 1.3 }, { x: c.x + 1.2, z: c.y - 14, r: 1.3 });
     // inlaid red ring
     const ring = new THREE.Mesh(new THREE.RingGeometry(17.7, 18, 96), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff2a1a).multiplyScalar(0.8), transparent: true, opacity: 0.7, fog: false }));
@@ -579,7 +636,7 @@ export class ArakoaScene implements GameScene {
     skull.rotation.y = yaw;
     skull.castShadow = true;
     s.add(skull);
-    new BlobShadow(s, 3.5, 0.5).set(kx, this.heightAt(kx, kz), kz);
+    this.staticBlob(kx, this.heightAt(kx, kz), kz, 3.5);
     this.colliders.push({ x: kx, z: kz, r: 1.3 });
   }
 
