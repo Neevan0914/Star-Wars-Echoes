@@ -3,128 +3,175 @@ import type { Ctx, GameScene } from './types';
 import { applyEnvironment } from './env';
 import { Humanoid, P } from '../game/humanoid';
 import { HAIR_COLORS, HAIR_STYLES, HILT_STYLES, ROBE_COLORS, SABER_COLORS, SKIN_TONES, type JediLook } from '../game/config';
-import { goldTex, marbleTex, pbr, slateTex, withRepeat } from '../core/textures';
-import { BlobShadow, Effects } from '../game/vfx';
-import { SaberTrail } from '../game/saber';
-import { markBloom } from '../core/renderer';
+import { goldTex, pbr, slateTex, withRepeat } from '../core/textures';
+import { BlobShadow } from '../game/vfx';
 import { sfx } from '../core/audio';
-import { rand } from '../core/math';
+import { clamp, damp, dampAngle } from '../core/math';
 
 const hex = (n: number) => '#' + n.toString(16).padStart(6, '0');
 
-/** Character creator with a live, rotating 3D preview. */
+type Tab = 'identity' | 'appearance' | 'saber';
+type Shot = 'full' | 'face' | 'saber';
+
+/** Look-at target, distance and height offset for each camera framing. */
+const SHOTS: Record<Shot, { target: THREE.Vector3; dist: number; lift: number }> = {
+  full: { target: new THREE.Vector3(0, 1.02, 0), dist: 5.4, lift: 0.3 },
+  face: { target: new THREE.Vector3(0, 1.66, 0), dist: 2.35, lift: 0.08 },
+  saber: { target: new THREE.Vector3(0, 1.3, 0), dist: 3.9, lift: 0.15 },
+};
+
+const HILT_NOTES: Record<string, string> = {
+  classic: 'Standard Temple issue. Balanced and reliable.',
+  curved: 'Angled emitter favoured by duelists.',
+  guard: 'Vented quillons project a short crossguard.',
+  ornate: 'Gilded ceremonial hilt of the High Republic.',
+};
+
+const NAMES = ['Kaelen Tor', 'Ysra Venn', 'Doran Achis', 'Mirae Solus', 'Tavi Orrin', 'Seren Kast', 'Joss Amari', 'Liora Fen', 'Bastian Rook', 'Nyra Coll', 'Edrin Vale', 'Ama Teskin'];
+
+/** Character creator: quiet studio set, framed preview, three-section panel. */
 export class CreatorScene implements GameScene {
   scene = new THREE.Scene();
-  camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.1, 200);
+  camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 200);
   wantsLock = false;
   private model!: Humanoid;
-  private trail!: SaberTrail;
   private root = new THREE.Group();
+  private els: HTMLElement[] = [];
   private panel!: HTMLElement;
-  private title!: HTMLElement;
-  private rotY = 0.5;
-  private rotVel = 0.35;
+  private plateName!: HTMLElement;
+  private look: JediLook;
+  private tab: Tab = 'identity';
+  private shot: Shot = 'full';
+  private yaw = -0.38;
+  private yawVel = 0;
   private dragging = false;
   private lastX = 0;
-  private t = 0;
-  private nextFlourish = 3;
-  private fx: Effects;
-  private look: JediLook;
-  private ring!: THREE.Mesh;
+  private idleT = 0;
+  private zoom = 1;
+  private camTarget = SHOTS.full.target.clone();
+  private camDist = SHOTS.full.dist;
+  private camLift = SHOTS.full.lift;
+  private offsetW = -1;
+  private offsetH = -1;
 
   constructor(private ctx: Ctx) {
-    applyEnvironment(this.scene, ctx.renderer.renderer, 0.35);
+    applyEnvironment(this.scene, ctx.renderer.renderer, 0.28);
     this.look = { ...ctx.look };
-    this.fx = new Effects(this.scene);
     const s = this.scene;
-    s.background = new THREE.Color(0x14131a);
-    s.fog = new THREE.FogExp2(0x14131a, 0.045);
-    ctx.renderer.setBloom(0.8, 0.4);
+    const bg = 0x0c0d11;
+    s.background = new THREE.Color(bg);
+    s.fog = new THREE.Fog(bg, 6, 13);
+    ctx.renderer.setBloom(0.22, 0.08);
 
-    // studio: marble pedestal, slate floor, gold ring
-    const floor = new THREE.Mesh(new THREE.CircleGeometry(30, 64), pbr(withRepeat(slateTex(), 8), { color: 0x7a7f8c, bump: 0.8 }));
+    // studio floor and a low stone plinth with a thin, unlit gold inlay
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(24, 64), pbr(withRepeat(slateTex(), 10), { color: 0x30333b, bump: 0.25 }));
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
-    const ped = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.35, 0.25, 64), pbr(withRepeat(marbleTex(), 1.5), { color: 0xffffff, bump: 0.2 }));
-    ped.position.y = 0.125; ped.receiveShadow = true; ped.castShadow = true;
-    const gold = new THREE.Mesh(new THREE.TorusGeometry(1.3, 0.03, 8, 80), pbr(goldTex(), { color: 0xd9b35e, metalness: 1, roughness: 0.4 }));
-    gold.rotation.x = Math.PI / 2; gold.position.y = 0.25;
-    this.ring = new THREE.Mesh(new THREE.RingGeometry(1.42, 1.47, 80), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xe3c27a).multiplyScalar(0.9), transparent: true, opacity: 0.6, fog: false }));
-    this.ring.rotation.x = -Math.PI / 2; this.ring.position.y = 0.01;
-    markBloom(this.ring);
-    s.add(floor, ped, gold, this.ring, this.root);
-    const shadow = new BlobShadow(s, 1.3, 0.7);
-    shadow.set(0, 0.25, 0);
+    const stone = pbr(withRepeat(slateTex(), 2, 0.3), { color: 0x3a3d45, bump: 0.6 });
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.12, 0.16, 72), stone);
+    plinth.position.y = 0.08;
+    plinth.castShadow = true; plinth.receiveShadow = true;
+    const inlay = new THREE.Mesh(new THREE.TorusGeometry(0.96, 0.007, 6, 120), pbr(goldTex(), { color: 0xc9a45c, metalness: 1, roughness: 0.45 }));
+    inlay.rotation.x = Math.PI / 2;
+    inlay.position.y = 0.161;
+    s.add(floor, plinth, inlay, this.root);
+    new BlobShadow(s, 1.5, 0.55).set(0, 0.16, 0);
 
-    // backdrop columns (muted)
-    const colMat = pbr(withRepeat(marbleTex(), 1, 4), { color: 0x8c8678 });
-    for (let i = 0; i < 9; i++) {
-      const a = -1.2 + i * 0.3;
-      const c = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.5, 12, 20), colMat);
-      c.position.set(Math.sin(a) * 9 - 1, 6, -Math.cos(a) * 9);
-      c.castShadow = true; c.receiveShadow = true;
-      s.add(c);
-    }
-
-    // lighting: warm key, cool fill, rim
-    const key = new THREE.DirectionalLight(0xffd8a8, 2.6);
-    key.position.set(4, 7, 5);
+    // warm key, cool rim, low fill
+    const key = new THREE.DirectionalLight(0xffe2bf, 2.5);
+    key.position.set(3.5, 6, 4.5);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
-    Object.assign(key.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 1, far: 30 });
-    key.shadow.radius = 5; key.shadow.bias = -0.0005; key.shadow.normalBias = 0.02;
-    const rim = new THREE.DirectionalLight(0x9fc4ff, 1.8);
-    rim.position.set(-5, 4, -6);
-    const hemi = new THREE.HemisphereLight(0x8a9fc8, 0x3a2e24, 0.7);
-    s.add(key, rim, hemi);
+    Object.assign(key.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 1, far: 20 });
+    key.shadow.radius = 6; key.shadow.bias = -0.0005; key.shadow.normalBias = 0.02;
+    const rim = new THREE.DirectionalLight(0xa9c2ff, 2.2);
+    rim.position.set(-4, 3.5, -5);
+    const fill = new THREE.HemisphereLight(0x7d8aa8, 0x2a241e, 0.55);
+    s.add(key, rim, fill);
 
     this.buildModel();
-    this.camera.position.set(-1.25, 1.55, 6.2);
-    this.camera.lookAt(-0.6, 1.05, 0);
+    this.updateCamera(1, true);
   }
 
   private buildModel() {
-    if (this.model) { this.root.remove(this.model.root); this.trail.dispose(); }
+    const keepAction = this.model?.basePose;
+    if (this.model) this.root.remove(this.model.root);
     const L = this.look;
     this.model = new Humanoid({ robe: L.robe, skin: L.skin, hair: L.hair, hairColor: L.hairColor, weapon: 'saber', saberColor: L.saber, hilt: L.hilt, goldTrim: true });
-    this.model.basePose = P.guardSaber;
-    this.model.saber!.setOn(true, true);
-    this.model.root.position.y = 0.25;
+    const armed = this.tab === 'saber';
+    this.model.basePose = keepAction ?? (armed ? P.guardSaber : P.relaxed);
+    this.model.saber!.setOn(armed, true);
+    this.model.root.position.y = 0.16;
+    this.model.root.rotation.y = this.yaw;
     this.root.add(this.model.root);
-    this.trail = new SaberTrail(this.scene, L.saber);
   }
 
+  // ------------------------------------------------------------------ UI
   enter() {
     const ui = this.ctx.hud.root;
     this.ctx.hud.show(false);
-    const p = document.createElement('div');
-    p.className = 'creator interactive';
     const L = this.look;
-    const swatches = (key: keyof JediLook, list: { name: string; hex: number }[], glow = false) =>
-      `<div class="swatches">${list.map((c) => `<div class="sw ${glow ? 'glow' : ''} ${L[key] === c.hex ? 'sel' : ''}" data-k="${key}" data-v="${c.hex}" title="${c.name}" style="background:${hex(c.hex)};color:${hex(c.hex)}"></div>`).join('')}</div>`;
-    const chips = (key: keyof JediLook, list: { name: string; id: string }[]) =>
-      `<div class="chips">${list.map((c) => `<button class="chip ${L[key] === c.id ? 'sel' : ''}" data-k="${key}" data-v="${c.id}">${c.name}</button>`).join('')}</div>`;
-    p.innerHTML = `
-      <div class="tag">The High Republic</div>
-      <h1>Forge your Jedi</h1>
-      <div class="sec"><label>Name</label><input type="text" maxlength="22" value="${L.name}" spellcheck="false"/></div>
-      <div class="sec"><label>Robes</label>${swatches('robe', ROBE_COLORS)}</div>
-      <div class="sec"><label>Skin</label>${swatches('skin', SKIN_TONES)}</div>
-      <div class="sec"><label>Hair / Hood</label>${chips('hair', HAIR_STYLES)}</div>
-      <div class="sec"><label>Hair Color</label>${swatches('hairColor', HAIR_COLORS)}</div>
-      <div class="sec"><label>Kyber Crystal</label>${swatches('saber', SABER_COLORS, true)}</div>
-      <div class="sec"><label>Hilt</label>${chips('hilt', HILT_STYLES)}</div>
-      <div class="go"><button class="btn">Begin the Hunt</button></div>
-      <div class="hint">Drag the preview to rotate. Click anywhere to enable sound.</div>`;
-    ui.append(p);
-    this.panel = p;
-    const title = document.createElement('div');
-    title.className = 'title-card';
-    title.innerHTML = `<div class="b">A High Republic Tale</div><div class="a">Echoes of the Light</div>`;
-    ui.append(title);
-    this.title = title;
-    requestAnimationFrame(() => requestAnimationFrame(() => { p.classList.add('show'); title.classList.add('show'); }));
+    const swatches = (key: keyof JediLook, list: { name: string; hex: number }[], shot: Shot) =>
+      `<div class="cc-sw">${list.map((c) => `<button class="${L[key] === c.hex ? 'sel' : ''}" data-k="${key}" data-v="${c.hex}" data-shot="${shot}" data-name="${c.name}" title="${c.name}" style="background:${hex(c.hex)}"></button>`).join('')}</div>`;
+    const nameOf = (list: { name: string; hex?: number; id?: string }[], v: unknown) => list.find((c) => c.hex === v || c.id === v)?.name ?? '';
+    const row = (label: string, key: keyof JediLook, list: { name: string; hex?: number; id?: string }[], inner: string) =>
+      `<div class="cc-row" data-rowshot="${key === 'robe' ? 'full' : key === 'saber' || key === 'hilt' ? 'saber' : 'face'}"><div class="cc-row-h"><span class="cc-lbl">${label}</span><span class="cc-val" data-val="${key}">${nameOf(list, L[key])}</span></div>${inner}</div>`;
 
+    const p = document.createElement('aside');
+    p.className = 'cc interactive';
+    p.innerHTML = `
+      <header class="cc-head">
+        <div class="cc-eyebrow">Echoes of the Light</div>
+        <h1>Create your Jedi</h1>
+      </header>
+      <nav class="cc-tabs">
+        <button data-tab="identity" class="on">Identity</button>
+        <button data-tab="appearance">Appearance</button>
+        <button data-tab="saber">Lightsaber</button>
+        <span class="ink"></span>
+      </nav>
+      <div class="cc-body">
+        <section class="cc-pane on" data-pane="identity">
+          <div class="cc-row">
+            <div class="cc-row-h"><span class="cc-lbl">Name</span></div>
+            <div class="cc-name"><input type="text" maxlength="22" value="${L.name}" spellcheck="false" aria-label="Name"/><button class="cc-link" data-act="random">Randomize</button></div>
+          </div>
+          <p class="cc-copy">The Republic is at the height of its golden age. On the frontier, outposts are falling silent. The High Council has summoned a Knight to find out why. That Knight is <b>you</b>.</p>
+        </section>
+        <section class="cc-pane" data-pane="appearance">
+          ${row('Robes', 'robe', ROBE_COLORS, swatches('robe', ROBE_COLORS, 'full'))}
+          ${row('Skin', 'skin', SKIN_TONES, swatches('skin', SKIN_TONES, 'face'))}
+          ${row('Hair', 'hair', HAIR_STYLES, `<div class="cc-seg">${HAIR_STYLES.map((h) => `<button class="${L.hair === h.id ? 'sel' : ''}" data-k="hair" data-v="${h.id}" data-shot="face" data-name="${h.name}">${h.name}</button>`).join('')}</div>`)}
+          ${row('Hair color', 'hairColor', HAIR_COLORS, swatches('hairColor', HAIR_COLORS, 'face'))}
+        </section>
+        <section class="cc-pane" data-pane="saber">
+          ${row('Kyber crystal', 'saber', SABER_COLORS, swatches('saber', SABER_COLORS, 'saber'))}
+          ${row('Hilt', 'hilt', HILT_STYLES, `<div class="cc-list">${HILT_STYLES.map((h) => `<button class="${L.hilt === h.id ? 'sel' : ''}" data-k="hilt" data-v="${h.id}" data-shot="saber" data-name="${h.name}"><span class="t">${h.name}</span><span class="d">${HILT_NOTES[h.id]}</span></button>`).join('')}</div>`)}
+        </section>
+      </div>
+      <footer class="cc-foot">
+        <button class="cc-begin">Begin <span>→</span></button>
+        <div class="cc-hint"><span>Drag to rotate</span><span>Scroll to zoom</span></div>
+      </footer>`;
+    const plate = document.createElement('div');
+    plate.className = 'cc-plate';
+    plate.innerHTML = `<div class="cc-eyebrow">Jedi Knight</div><div class="nm"></div><div class="sub">Order of the High Republic</div>`;
+    const brand = document.createElement('div');
+    brand.className = 'cc-brand';
+    brand.textContent = 'A High Republic Tale';
+    ui.append(p, plate, brand);
+    this.els = [p, plate, brand];
+    this.panel = p;
+    this.plateName = plate.querySelector('.nm')!;
+    this.plateName.textContent = L.name;
+    requestAnimationFrame(() => requestAnimationFrame(() => { this.els.forEach((e) => e.classList.add('show')); this.moveInk(); }));
+
+    // hovering a row frames the relevant part of the character
+    p.querySelectorAll<HTMLElement>('[data-rowshot]').forEach((r) => r.addEventListener('pointerenter', () => { this.shot = r.dataset.rowshot as Shot; }));
+    // tabs
+    p.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) => b.addEventListener('click', () => this.setTab(b.dataset.tab as Tab)));
+
+    // options
     p.addEventListener('click', (e) => {
       sfx.init();
       const t = (e.target as HTMLElement).closest('[data-k]') as HTMLElement | null;
@@ -133,13 +180,30 @@ export class CreatorScene implements GameScene {
       const v = t.dataset.v!;
       (this.look as any)[k] = k === 'hair' || k === 'hilt' ? v : Number(v);
       p.querySelectorAll(`[data-k="${k}"]`).forEach((x) => x.classList.toggle('sel', x === t));
+      const val = p.querySelector(`[data-val="${k}"]`);
+      if (val) val.textContent = t.dataset.name ?? '';
+      this.shot = (t.dataset.shot as Shot) ?? this.shot;
       sfx.ui();
-      if (k === 'saber' || k === 'hilt') { this.buildModel(); sfx.ignite(); this.flourish(); }
+      if (k === 'hilt') { this.buildModel(); if (this.tab === 'saber') { this.model.saber!.setOn(false, true); this.model.saber!.setOn(true); sfx.ignite(); } }
+      else if (k === 'saber') { this.model.setLook(this.look); this.model.saber!.setOn(false, true); this.model.saber!.setOn(true); sfx.ignite(); }
       else this.model.setLook(this.look);
     });
+
     const input = p.querySelector('input')!;
-    input.addEventListener('input', () => { this.look.name = input.value.trim() || 'Unnamed Knight'; });
-    p.querySelector('.btn')!.addEventListener('click', () => {
+    input.addEventListener('input', () => {
+      this.look.name = input.value.trim() || 'Unnamed Knight';
+      this.plateName.textContent = this.look.name;
+    });
+    input.addEventListener('focus', () => { this.shot = 'full'; });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
+    p.querySelector('[data-act="random"]')!.addEventListener('click', () => {
+      const options = NAMES.filter((n) => n !== this.look.name);
+      this.look.name = options[Math.floor(Math.random() * options.length)];
+      input.value = this.look.name;
+      this.plateName.textContent = this.look.name;
+      sfx.ui();
+    });
+    p.querySelector('.cc-begin')!.addEventListener('click', () => {
       sfx.init();
       sfx.uiConfirm();
       this.ctx.look = { ...this.look, name: this.look.name.trim() || 'Unnamed Knight' };
@@ -150,48 +214,93 @@ export class CreatorScene implements GameScene {
     cv.addEventListener('pointerdown', this.onDown);
     window.addEventListener('pointermove', this.onMove);
     window.addEventListener('pointerup', this.onUp);
+    cv.addEventListener('wheel', this.onWheel, { passive: true });
+    window.addEventListener('resize', this.moveInk);
   }
 
-  private onDown = (e: PointerEvent) => { this.dragging = true; this.lastX = e.clientX; };
+  private setTab(tab: Tab) {
+    if (tab === this.tab) return;
+    this.tab = tab;
+    sfx.ui();
+    this.panel.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+    this.panel.querySelectorAll<HTMLElement>('[data-pane]').forEach((s) => s.classList.toggle('on', s.dataset.pane === tab));
+    this.moveInk();
+    this.shot = tab === 'saber' ? 'saber' : tab === 'appearance' ? 'full' : 'full';
+    const armed = tab === 'saber';
+    if (armed !== this.model.saber!.isOn) {
+      this.model.saber!.setOn(armed);
+      this.model.basePose = armed ? P.guardSaber : P.relaxed;
+      armed ? sfx.ignite() : sfx.retract();
+    }
+  }
+
+  private moveInk = () => {
+    const on = this.panel?.querySelector<HTMLElement>('.cc-tabs button.on');
+    const ink = this.panel?.querySelector<HTMLElement>('.ink');
+    if (!on || !ink) return;
+    ink.style.width = on.offsetWidth + 'px';
+    ink.style.transform = `translateX(${on.offsetLeft}px)`;
+  };
+
+  private onDown = (e: PointerEvent) => { this.dragging = true; this.lastX = e.clientX; this.yawVel = 0; };
   private onMove = (e: PointerEvent) => {
     if (!this.dragging) return;
     const dx = e.clientX - this.lastX;
     this.lastX = e.clientX;
-    this.rotY += dx * 0.01;
-    this.rotVel = dx * 0.6;
+    this.yaw += dx * 0.009;
+    this.yawVel = dx * 0.5;
+    this.idleT = 0;
   };
   private onUp = () => { this.dragging = false; };
+  private onWheel = (e: WheelEvent) => { this.zoom = clamp(this.zoom + Math.sign(e.deltaY) * 0.08, 0.7, 1.35); };
 
-  private flourish() {
-    const clips = ['slash1', 'slash2', 'slash3'];
-    this.model.play(clips[Math.floor(Math.random() * 3)], 0.7);
+  // ------------------------------------------------------------------ camera
+  private updateCamera(dt: number, instant = false) {
+    // Shift the projection so the character is centered in the space right of the panel.
+    const w = innerWidth, h = innerHeight;
+    if (w !== this.offsetW || h !== this.offsetH) {
+      this.offsetW = w; this.offsetH = h;
+      const panelW = this.panel?.getBoundingClientRect().width ?? Math.min(430, Math.max(340, w * 0.29));
+      this.camera.aspect = w / h;
+      this.camera.setViewOffset(w, h, -panelW / 2, 0, w, h);
+      this.camera.updateProjectionMatrix();
+    }
+    const shot = SHOTS[this.shot];
+    const k = instant ? 1 : 1 - Math.exp(-4 * dt);
+    this.camTarget.lerp(shot.target, k);
+    this.camDist = instant ? shot.dist : damp(this.camDist, shot.dist * this.zoom, 4, dt);
+    this.camLift = instant ? shot.lift : damp(this.camLift, shot.lift, 4, dt);
+    const dir = new THREE.Vector3(-0.18, 0, 1).normalize();
+    this.camera.position.copy(this.camTarget).addScaledVector(dir, this.camDist);
+    this.camera.position.y += this.camLift;
+    this.camera.lookAt(this.camTarget);
   }
 
   update(dt: number) {
-    this.t += dt;
     if (!this.dragging) {
-      this.rotVel += (0.35 - this.rotVel) * Math.min(1, dt * 1.5);
-      this.rotY += this.rotVel * dt;
+      this.yaw += this.yawVel * dt;
+      this.yawVel *= Math.pow(0.03, dt);
+      this.idleT += dt;
+      // settle back to the three-quarter pose after a while
+      if (this.idleT > 4) this.yaw = dampAngle(this.yaw, -0.38, 1.2, dt);
     }
-    this.model.root.rotation.y = this.rotY;
+    this.model.root.rotation.y = this.yaw;
     this.model.update(dt, 0);
-    this.nextFlourish -= dt;
-    if (this.nextFlourish <= 0) { this.flourish(); this.nextFlourish = rand(4, 7); }
-    this.model.root.updateMatrixWorld(true);
-    const s = this.model.saber!;
-    const b = s.basePos(), t = s.tipPos();
-    this.trail.update(b, t, this.model.action ? 1 : 0, dt);
-    if (Math.random() < 0.15) this.fx.ambientMote(new THREE.Vector3(rand(-2, 2), rand(0, 0.4), rand(-2, 2)), 0xe3c27a, 0.05);
-    (this.ring.material as THREE.MeshBasicMaterial).opacity = 0.45 + Math.sin(this.t * 2) * 0.15;
-    this.fx.update(dt, this.camera, this.ctx.renderer.renderer.domElement.height);
+    if (document.activeElement?.tagName !== 'INPUT' && this.panel && !this.panel.matches(':hover') && this.shot !== 'full' && this.tab !== 'saber') {
+      // drift back to the full-body shot once the cursor leaves the panel
+      this.shot = 'full';
+    }
+    this.updateCamera(dt);
   }
 
   exit() {
-    this.panel.remove();
-    this.title.remove();
+    this.els.forEach((e) => e.remove());
+    this.camera.clearViewOffset();
     const cv = this.ctx.renderer.renderer.domElement;
     cv.removeEventListener('pointerdown', this.onDown);
     window.removeEventListener('pointermove', this.onMove);
     window.removeEventListener('pointerup', this.onUp);
+    cv.removeEventListener('wheel', this.onWheel);
+    window.removeEventListener('resize', this.moveInk);
   }
 }

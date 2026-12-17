@@ -102,7 +102,7 @@ class Game {
 
 const loading = document.createElement('div');
 loading.className = 'loading';
-loading.textContent = 'Attuning to the Force…';
+loading.textContent = 'Loading';
 document.body.append(loading);
 requestAnimationFrame(() => {
   new Game();

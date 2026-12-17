@@ -400,7 +400,7 @@ export class Humanoid {
     if (face) {
       B.add(head, new THREE.SphereGeometry(0.03, 10, 8), skin, [0, 0.032, 0.08], [0, 0, 0], [1.15, 0.9, 0.9]);
       for (const sd of [1, -1]) {
-        B.add(head, new THREE.SphereGeometry(0.024, 10, 8), skin, [0.05 * sd, 0.088, 0.064], [0, 0, 0], [1, 0.75, 0.7]);
+        B.add(head, new THREE.SphereGeometry(0.024, 10, 8), skin, [0.05 * sd, 0.088, 0.056], [0, 0, 0], [1, 0.75, 0.6]);
         B.add(head, new THREE.SphereGeometry(0.026, 10, 8), skin, [0.103 * sd, 0.112, -0.004], [0, 0, 0], [0.42, 1, 0.75]);
         // eye: white, iris, upper lid
         B.add(head, new THREE.SphereGeometry(0.0155, 10, 8), eyeWhite, [0.038 * sd, 0.116, 0.088]);
