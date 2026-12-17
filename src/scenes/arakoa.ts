@@ -8,7 +8,7 @@ import { Apprentice, Enemy, Scavenger, Vexion } from '../game/enemy';
 import { Noise, mulberry32 } from '../core/noise';
 import { adobeTex, clothTex, leatherTex, pbr, rustTex, sandTex, sandstoneTex, slateTex, withRepeat } from '../core/textures';
 import { markBloom } from '../core/renderer';
-import { buildShip, makeLights, makeSky, setEngineGlow } from './env';
+import { buildShip, makeLights, makeSky, setEngineGlow, applyEnvironment } from './env';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { blobShadowTex } from '../core/textures';
 import { sfx } from '../core/audio';
@@ -66,6 +66,7 @@ export class ArakoaScene implements GameScene {
   private holocron: THREE.Object3D | null = null;
 
   constructor(private ctx: Ctx) {
+    applyEnvironment(this.scene, ctx.renderer.renderer, 0.3);
     const s = this.scene;
     ctx.renderer.setBloom(0.85, 0.45);
     this.zones = [

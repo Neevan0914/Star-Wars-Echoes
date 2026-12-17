@@ -7,7 +7,7 @@ import { FollowCamera } from '../game/camera';
 import { BlobShadow, Effects } from '../game/vfx';
 import { goldTex, leatherTex, marbleFloorTex, marbleTex, pbr, slateTex, withRepeat } from '../core/textures';
 import { markBloom } from '../core/renderer';
-import { makeLights, makeSky } from './env';
+import { makeLights, makeSky, applyEnvironment } from './env';
 import { sfx } from '../core/audio';
 import { angleDiff, damp, mulberryPick, rand } from './util';
 
@@ -44,6 +44,7 @@ export class CouncilScene implements GameScene {
   private speeders: THREE.Mesh[] = [];
 
   constructor(private ctx: Ctx) {
+    applyEnvironment(this.scene, ctx.renderer.renderer, 0.3);
     const s = this.scene;
     ctx.renderer.setBloom(0.75, 0.4);
     const horizon = 0xdccdb0;

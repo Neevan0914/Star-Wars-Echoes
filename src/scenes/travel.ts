@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Ctx, GameScene } from './types';
-import { buildShip, setEngineGlow } from './env';
+import { buildShip, setEngineGlow, applyEnvironment } from './env';
 import { planetTex, glowTex } from '../core/textures';
 import { markBloom } from '../core/renderer';
 import { sfx } from '../core/audio';
@@ -38,6 +38,7 @@ export class TravelScene implements GameScene {
   private readonly DUR = 16;
 
   constructor(private ctx: Ctx) {
+    applyEnvironment(this.scene, ctx.renderer.renderer, 0.25);
     const s = this.scene;
     s.background = new THREE.Color(0x02030a);
     ctx.renderer.setBloom(0.9, 0.5);

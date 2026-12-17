@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Ctx, GameScene } from './types';
+import { applyEnvironment } from './env';
 import { Humanoid, P } from '../game/humanoid';
 import { HAIR_COLORS, HAIR_STYLES, HILT_STYLES, ROBE_COLORS, SABER_COLORS, SKIN_TONES, type JediLook } from '../game/config';
 import { goldTex, marbleTex, pbr, slateTex, withRepeat } from '../core/textures';
@@ -32,6 +33,7 @@ export class CreatorScene implements GameScene {
   private ring!: THREE.Mesh;
 
   constructor(private ctx: Ctx) {
+    applyEnvironment(this.scene, ctx.renderer.renderer, 0.35);
     this.look = { ...ctx.look };
     this.fx = new Effects(this.scene);
     const s = this.scene;

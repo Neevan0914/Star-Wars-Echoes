@@ -114,3 +114,16 @@ export function setEngineGlow(ship: THREE.Object3D, k: number) {
     }
   });
 }
+
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+let envTex: THREE.Texture | null = null;
+/** Procedural (generated, not loaded) image-based lighting so metals like gold trim and hilts read correctly. */
+export function applyEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer, intensity = 0.35) {
+  if (!envTex) {
+    const pm = new THREE.PMREMGenerator(renderer);
+    envTex = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+    pm.dispose();
+  }
+  scene.environment = envTex;
+  scene.environmentIntensity = intensity;
+}
