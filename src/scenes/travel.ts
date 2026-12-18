@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import type { Ctx, GameScene } from './types';
+import type { Ctx, GameScene, TravelPlan } from './types';
 import { buildShip, setEngineGlow, applyEnvironment } from './env';
-import { planetTex, glowTex } from '../core/textures';
+import { planetTex, glowTex, nebulaTex, type PlanetKind } from '../core/textures';
 import { markBloom } from '../core/renderer';
 import { sfx } from '../core/audio';
 import { easeInOutCubic, rand } from '../core/math';
@@ -15,15 +15,27 @@ const atmoMat = (color: number, power = 3) => new THREE.ShaderMaterial({
     void main(){ float f = pow(1.0 - abs(dot(vN, vV)), power); gl_FragColor = vec4(color * f * 1.4, 1.0); }`,
 });
 
-/** Departure from Coruscant → hyperspace → arrival over Arakoa. */
+const ATMO: Record<PlanetKind, [number, number]> = { coruscant: [0x6fa0ff, 2.5], arakoa: [0xffc890, 2.2], ithera: [0x8fd8ff, 2.3], vashka: [0xff7a4a, 2.6] };
+
+function makePlanet(kind: PlanetKind, r: number) {
+  const g = new THREE.Group();
+  const tx = planetTex(kind);
+  const mat = new THREE.MeshStandardMaterial({ map: tx.map, roughness: 0.9, metalness: 0.05 });
+  if (tx.emissive) { mat.emissiveMap = tx.emissive; mat.emissive = new THREE.Color(kind === 'vashka' ? 0xff6a2a : 0xffa860); mat.emissiveIntensity = 0.9; }
+  g.add(new THREE.Mesh(new THREE.SphereGeometry(r, 96, 64), mat));
+  g.add(new THREE.Mesh(new THREE.SphereGeometry(r * 1.04, 64, 48), atmoMat(ATMO[kind][0], ATMO[kind][1])));
+  return g;
+}
+
+/** A hyperspace hop: departure, the jump, and (optionally) arrival over the destination world. */
 export class TravelScene implements GameScene {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 6000);
   wantsLock = false;
   private ship = buildShip();
   private t = 0;
-  private coruscant = new THREE.Group();
-  private arakoa = new THREE.Group();
+  private fromGroup = new THREE.Group();
+  private toGroup = new THREE.Group();
   private stars!: THREE.Points;
   private streaks!: THREE.LineSegments;
   private streakData: { z: number; x: number; y: number; s: number }[] = [];
@@ -35,7 +47,9 @@ export class TravelScene implements GameScene {
   private done = false;
   private sun: THREE.DirectionalLight;
   private fx: Effects;
-  private readonly DUR = 16;
+  private DUR = 16;
+  private plan: TravelPlan;
+  private jumped = false;
 
   constructor(private ctx: Ctx) {
     applyEnvironment(this.scene, ctx.renderer.renderer, 0.25);
@@ -57,28 +71,30 @@ export class TravelScene implements GameScene {
     this.stars = new THREE.Points(sg, new THREE.PointsMaterial({ color: 0xcfd8ff, size: 1.6, sizeAttenuation: false, fog: false }));
     s.add(this.stars);
 
-    // Coruscant: city-covered world with glowing night lights (no bloom: not an emissive gameplay object)
-    const ct = planetTex('coruscant');
-    const cMat = new THREE.MeshStandardMaterial({ map: ct.map, emissiveMap: ct.emissive, emissive: 0xffa860, emissiveIntensity: 0.9, roughness: 0.85, metalness: 0.1 });
-    const cPlanet = new THREE.Mesh(new THREE.SphereGeometry(400, 96, 64), cMat);
-    const cAtmo = new THREE.Mesh(new THREE.SphereGeometry(416, 64, 48), atmoMat(0x6fa0ff, 2.5));
-    this.coruscant.add(cPlanet, cAtmo);
-    this.coruscant.position.set(0, -470, -120);
-    s.add(this.coruscant);
-
-    // Arakoa: sun-baked desert world
-    const at = planetTex('arakoa');
-    const aMat = new THREE.MeshStandardMaterial({ map: at.map, roughness: 0.95, metalness: 0 });
-    const aPlanet = new THREE.Mesh(new THREE.SphereGeometry(380, 96, 64), aMat);
-    const aAtmo = new THREE.Mesh(new THREE.SphereGeometry(396, 64, 48), atmoMat(0xffc890, 2.2));
-    const sunSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), color: new THREE.Color(0xfff0c8).multiplyScalar(3), blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
-    sunSprite.scale.setScalar(380);
-    sunSprite.position.set(-1500, 700, -2600);
-    markBloom(sunSprite);
-    this.arakoa.add(aPlanet, aAtmo, sunSprite);
-    this.arakoa.position.set(150, -420, -900);
-    this.arakoa.visible = false;
-    s.add(this.arakoa);
+    const plan = ctx.travel;
+    this.plan = plan;
+    this.DUR = plan.to ? 16 : 8.75;
+    if (plan.from === 'nebula') {
+      const neb = new THREE.Mesh(new THREE.SphereGeometry(3000, 48, 24), new THREE.MeshBasicMaterial({ map: nebulaTex(), side: THREE.BackSide, fog: false }));
+      this.fromGroup.add(neb);
+      s.add(this.fromGroup);
+    } else {
+      const fromP = makePlanet(plan.from, 400);
+      this.fromGroup.add(fromP);
+      this.fromGroup.position.set(0, -470, -120);
+      s.add(this.fromGroup);
+    }
+    if (plan.to) {
+      const toP = makePlanet(plan.to, 380);
+      const sunSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), color: new THREE.Color(0xfff0c8).multiplyScalar(3), blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+      sunSprite.scale.setScalar(380);
+      sunSprite.position.set(-1500, 700, -2600);
+      markBloom(sunSprite);
+      this.toGroup.add(toP, sunSprite);
+      this.toGroup.position.set(150, -420, -900);
+      this.toGroup.visible = false;
+      s.add(this.toGroup);
+    }
 
     // hyperspace streaks
     const SN = 900;
@@ -138,12 +154,14 @@ export class TravelScene implements GameScene {
     const cam = this.camera;
     let ph = 0;
     if (t > 4.2) ph = 1;
-    if (t > 8.6) ph = 2;
+    if (t > 8.6 && this.plan.to) ph = 2;
+    // spool the motivator so the jump's "thoom" lands on the white flash
+    if (!this.jumped && t > 3.05) { this.jumped = true; sfx.hyperspace(); }
     if (ph !== this.phase) {
       this.phase = ph;
-      if (ph === 0) this.setCaption('Coruscant', 'Departing the Core');
-      if (ph === 1) { this.caption.classList.remove('show'); sfx.hyperspace(); }
-      if (ph === 2) { this.setCaption('Arakoa', 'Outer Rim · The Vexion Trail'); sfx.engine(4); }
+      if (ph === 0) this.setCaption(...this.plan.fromCaption);
+      if (ph === 1) this.caption.classList.remove('show');
+      if (ph === 2) { this.setCaption(...this.plan.toCaption); sfx.hyperspaceExit(); sfx.engine(4); }
     }
     if (ph === 0) {
       const u = t / 4.2;
@@ -153,13 +171,13 @@ export class TravelScene implements GameScene {
       cam.position.set(7 - e0 * 5, 2.6 + e0 * 0.6, ship.position.z + 9 + (1 - e0) * 5);
       cam.lookAt(ship.position.x, ship.position.y, ship.position.z - 8);
       setEngineGlow(ship, 0.8 + u * 0.6);
-      this.coruscant.rotation.y += dt * 0.01;
+      this.fromGroup.rotation.y += dt * 0.01;
       flashM.opacity = Math.max(0, (t - 3.7) / 0.5);
       if (Math.random() < 0.8) this.engineTrail();
     } else if (ph === 1) {
       const u = (t - 4.2) / 4.4;
       flashM.opacity = Math.max(0, 1 - (t - 4.2) / 0.5) + Math.max(0, (t - 8.1) / 0.5);
-      this.coruscant.visible = false;
+      this.fromGroup.visible = false;
       this.stars.visible = false;
       this.streaks.visible = true;
       ship.position.set(Math.sin(t * 1.3) * 0.3, Math.cos(t * 1.7) * 0.2, 0);
@@ -184,10 +202,10 @@ export class TravelScene implements GameScene {
       if (cam.fov !== 50) { cam.fov = 50; cam.updateProjectionMatrix(); }
       flashM.opacity = Math.max(0, 1 - (t - 8.6) / 0.6);
       this.streaks.visible = false;
-      this.coruscant.visible = false;
+      this.fromGroup.visible = false;
       this.stars.visible = true;
-      this.arakoa.visible = true;
-      this.arakoa.rotation.y += dt * 0.008;
+      this.toGroup.visible = true;
+      this.toGroup.rotation.y += dt * 0.008;
       const e = easeInOutCubic(u);
       ship.position.set(0, -e * 140, -e * 420);
       ship.rotation.set(-0.15 - e * 0.25, Math.PI, Math.sin(t * 0.7) * 0.08);
@@ -209,7 +227,7 @@ export class TravelScene implements GameScene {
   private finish() {
     if (this.done) return;
     this.done = true;
-    this.ctx.goto('arakoa');
+    this.ctx.goto(this.plan.next);
   }
 
   exit() {

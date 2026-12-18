@@ -53,6 +53,7 @@ export class Player {
   speed = 0;
   time = 0;
   readonly radius = 0.45;
+  private staggerDur = 0.38;
 
   constructor(scene: THREE.Scene, look: JediLook) {
     this.name = look.name;
@@ -133,7 +134,13 @@ export class Player {
     this.dodgeCd = Math.max(0, this.dodgeCd - dt);
     this.pushCd = Math.max(0, this.pushCd - dt);
     this.healCd = Math.max(0, this.healCd - dt);
-    if (this.state !== 'dead') this.force = Math.min(st.maxForce, this.force + st.forceRegen * dt);
+    if (this.state !== 'dead') {
+      if (w.forceSuppressed) {
+        // the Nameless feed on the Force: the meter drains, and once empty it starts on you
+        this.force = Math.max(0, this.force - 9 * dt);
+        if (this.force <= 0) this.takeDot(2.5 * dt, w);
+      } else this.force = Math.min(st.maxForce, this.force + st.forceRegen * dt);
+    }
 
     // ----- input → desired move
     const { fwd, right } = w.cam.basis();
@@ -232,7 +239,7 @@ export class Player {
         break;
       }
       case 'stagger': {
-        if (this.stateT >= 0.38) this.setState('free');
+        if (this.stateT >= this.staggerDur) this.setState('free');
         break;
       }
       case 'dead': break;
@@ -292,6 +299,7 @@ export class Player {
 
   private tryPush(w: CombatWorld) {
     if (this.pushCd > 0) return;
+    if (w.forceSuppressed) { this.forceFails(w); return; }
     if (this.force < 30) { w.hud.forceDenied(); return; }
     this.force -= 30;
     this.pushCd = 1.1;
@@ -332,6 +340,7 @@ export class Player {
 
   private tryHeal(w: CombatWorld) {
     if (this.healCd > 0) return;
+    if (w.forceSuppressed) { this.forceFails(w); return; }
     if (this.hp >= w.stats.maxHp - 0.5) { w.hud.damageNumber(_v.copy(this.pos).setY(this.pos.y + 2), w.cam.camera, 'Health full', 'info'); return; }
     if (this.force < 50) { w.hud.forceDenied(); return; }
     this.force -= 50;
@@ -340,6 +349,19 @@ export class Player {
     this.hitDone = false;
     this.model.play('heal', 0.9);
     sfx.heal();
+  }
+
+  private forceFails(w: CombatWorld) {
+    w.hud.forceDenied();
+    w.hud.damageNumber(_v.copy(this.pos).setY(this.pos.y + 2.1), w.cam.camera, 'The Force recoils', 'info');
+  }
+
+  /** Damage over time (gas, Force-feeding): no flinch or knockback. */
+  takeDot(amount: number, w: CombatWorld) {
+    if (this.state === 'dead') return;
+    this.hp -= amount;
+    if (Math.random() < 0.05) this.model.flash(0x9acc40, 0.06);
+    if (this.hp <= 0) this.die(w);
   }
 
   private resolveSlash(w: CombatWorld, def: SlashDef) {
@@ -370,7 +392,7 @@ export class Player {
   }
 
   /** Incoming melee/AOE. Returns how it resolved. */
-  receiveMelee(dmg: number, from: THREE.Vector3, w: CombatWorld, opts: { unblockable?: boolean; knock?: number; noParry?: boolean } = {}): MeleeResult {
+  receiveMelee(dmg: number, from: THREE.Vector3, w: CombatWorld, opts: { unblockable?: boolean; knock?: number; noParry?: boolean; stun?: number } = {}): MeleeResult {
     if (this.state === 'dead') return 'dodged';
     if (this.iframes > 0) {
       w.hud.damageNumber(_v.copy(this.pos).setY(this.pos.y + 2), w.cam.camera, 'Evaded', 'info');
@@ -400,6 +422,11 @@ export class Player {
       return 'blocked';
     }
     this.takeDamage(dmg, dirTo, w, opts.knock ?? 4);
+    if (opts.stun && this.alive) {
+      this.setState('stagger');
+      this.staggerDur = opts.stun;
+      this.model.play('stagger', opts.stun);
+    }
     return 'hit';
   }
 
@@ -416,6 +443,7 @@ export class Player {
     if (this.hp <= 0) { this.die(w); return; }
     if (dmg >= 9 && this.state !== 'heal') {
       this.setState('stagger');
+      this.staggerDur = 0.38;
       this.model.play('hurt', 0.38);
       this.blocking = false;
     }

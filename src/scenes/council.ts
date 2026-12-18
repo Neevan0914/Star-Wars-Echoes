@@ -428,6 +428,7 @@ export class CouncilScene implements GameScene {
         this.stage = 'done';
         h.prompt(null);
         this.world.inputLocked = true;
+        this.ctx.travel = { from: 'coruscant', to: 'arakoa', next: 'arakoa', fromCaption: ['Coruscant', 'Departing the Core'], toCaption: ['Arakoa', 'Outer Rim · The Vexion Trail'] };
         this.ctx.goto('travel');
       }
     }

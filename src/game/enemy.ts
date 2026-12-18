@@ -6,13 +6,28 @@ import { angleDiff, dampAngle, distXZ, pick, rand, yawTo } from '../core/math';
 import { sfx } from '../core/audio';
 import { SITH_RED } from './config';
 import type { CombatWorld, Projectile } from './world';
+import type { Lightsaber } from './saber';
+
+/** What the enemy base class needs from a model: humanoids and creatures both provide it. */
+export interface EnemyModel {
+  root: THREE.Group;
+  readonly scale: number;
+  saber: Lightsaber | null;
+  weaponTip: THREE.Object3D | null;
+  update(dt: number, speed: number, runSpeed?: number): void;
+  play(name: string, dur: number, loop?: boolean, hold?: boolean): void;
+  flash(color?: number | THREE.Color, time?: number): void;
+  dispose(): void;
+}
 
 const _v = new THREE.Vector3();
 const _b = new THREE.Vector3();
 const _t = new THREE.Vector3();
 
 export abstract class Enemy {
-  model: Humanoid;
+  model: EnemyModel;
+  /** Within this radius the player's Force is suppressed (Nameless). */
+  suppressRadius = 0;
   pos = new THREE.Vector3();
   yaw = 0;
   vel = new THREE.Vector3();
@@ -40,7 +55,7 @@ export abstract class Enemy {
   protected strafeDir = Math.random() < 0.5 ? 1 : -1;
   protected scene: THREE.Scene;
 
-  constructor(scene: THREE.Scene, model: Humanoid, hp: number, pos: THREE.Vector3) {
+  constructor(scene: THREE.Scene, model: EnemyModel, hp: number, pos: THREE.Vector3) {
     this.scene = scene;
     this.model = model;
     this.hp = this.maxHp = hp;
@@ -61,8 +76,16 @@ export abstract class Enemy {
     this.yaw = dampAngle(this.yaw, yawTo(x - this.pos.x, z - this.pos.z), rate, dt);
   }
 
+  private detourT = 0;
+  private detour = new THREE.Vector2();
+  private stuckT = 0;
+  private lastPos = new THREE.Vector3();
+  private wantSpeed = 0;
+
   protected moveToward(dirX: number, dirZ: number, speed: number, dt: number) {
     if (this.world0) [dirX, dirZ] = this.world0.steer(this.pos, dirX, dirZ);
+    if (this.detourT > 0) { dirX = this.detour.x; dirZ = this.detour.y; }
+    this.wantSpeed = speed;
     const l = Math.hypot(dirX, dirZ) || 1;
     this.vel.x += ((dirX / l) * speed - this.vel.x) * Math.min(1, dt * 8);
     this.vel.z += ((dirZ / l) * speed - this.vel.z) * Math.min(1, dt * 8);
@@ -203,6 +226,21 @@ export abstract class Enemy {
       if (d < m && d > 1e-4) { this.pos.x += (dx / d) * (m - d); this.pos.z += (dz / d) * (m - d); }
     }
     w.constrain(this.pos, this.radius);
+    // pinned against a prop while trying to move? sidestep for a moment
+    if (this.alive && dt > 0) {
+      const moved = Math.hypot(this.pos.x - this.lastPos.x, this.pos.z - this.lastPos.z) / dt;
+      this.detourT -= dt;
+      if (this.wantSpeed > 1.5 && moved < this.wantSpeed * 0.25 && this.detourT <= 0) this.stuckT += dt; else this.stuckT = Math.max(0, this.stuckT - dt);
+      if (this.stuckT > 0.5) {
+        this.stuckT = 0;
+        this.detourT = 1.1;
+        const side = Math.random() < 0.5 ? 1 : -1;
+        this.detour.set(-this.vel.z * side, this.vel.x * side).normalize();
+        if (this.detour.lengthSq() < 0.5) this.detour.set(side, 0);
+      }
+      this.wantSpeed = 0;
+    }
+    this.lastPos.copy(this.pos);
     const gy = w.groundAt(this.pos.x, this.pos.z);
     this.pos.y = this.airborne ? Math.max(gy, this.pos.y) : gy;
     this.speed = Math.hypot(this.vel.x, this.vel.z);
@@ -234,6 +272,7 @@ export abstract class Enemy {
 
 // =================================================================== Scavenger
 export class Scavenger extends Enemy {
+  declare model: Humanoid;
   kind: 'melee' | 'blaster';
   private cooldown = rand(0.5, 1.5);
   private didHit = false;
@@ -353,12 +392,13 @@ export class Scavenger extends Enemy {
 }
 
 // =================================================================== Duelist base (apprentice + Vexion)
-interface Step {
+export interface Step {
   clip: string; dur: number; hit: number; dmg: number; range?: number; arc?: number; dash?: number; unblockable?: boolean; knock?: number;
   fn?: (w: CombatWorld) => void; // custom action at hit time
 }
 
-abstract class Duelist extends Enemy {
+export abstract class Duelist extends Enemy {
+  declare model: Humanoid;
   protected seq: Step[] = [];
   protected seqI = 0;
   protected stepHit = false;
@@ -484,6 +524,41 @@ abstract class Duelist extends Enemy {
     return steps;
   }
 
+  private leapFrom = new THREE.Vector3();
+  private leapTo = new THREE.Vector3();
+  /** Leap toward the player's current spot with a ground telegraph; resolve with updateLeap(). */
+  protected startLeap(w: CombatWorld, radius: number) {
+    this.setState('leap');
+    this.leapFrom.copy(this.pos);
+    this.leapTo.copy(w.player.pos);
+    this.model.play('slam', 1.25);
+    w.fx.telegraph(this.leapTo.clone().setY(w.groundAt(this.leapTo.x, this.leapTo.z)), radius, 1.05, 0xff3020, () => {});
+    sfx.dash();
+  }
+  protected updateLeap(dt: number, w: CombatWorld, dmg: number, radius: number) {
+    const u = Math.min(1, this.stateT / 1.0);
+    this.vel.set(0, 0, 0);
+    this.faceToward(this.leapTo.x, this.leapTo.z, dt, 10);
+    if (u < 1) {
+      this.airborne = true;
+      const e = u * u * (3 - 2 * u);
+      this.pos.x = this.leapFrom.x + (this.leapTo.x - this.leapFrom.x) * e;
+      this.pos.z = this.leapFrom.z + (this.leapTo.z - this.leapFrom.z) * e;
+      this.pos.y = w.groundAt(this.pos.x, this.pos.z) + Math.sin(u * Math.PI) * 3.2;
+      this.trailOn = true;
+    } else if (this.airborne) {
+      this.airborne = false;
+      sfx.slam();
+      w.cam.shake(0.5);
+      w.fx.ring(this.pos.clone().setY(this.pos.y + 0.1), 0xff4020, 0.5, radius + 0.6, 0.5, 0.9);
+      w.fx.sandPuff(this.pos, 30, 2.2, w.footColor ?? 0x888888);
+      w.fx.sparkBurst(this.pos.clone().setY(this.pos.y + 0.2), new THREE.Vector3(0, 1, 0), 26, 0xff5030, 8);
+      const { d } = this.toPlayer(w);
+      if (d < radius) w.player.receiveMelee(dmg, this.pos, w, { unblockable: true, knock: 10 });
+    }
+    if (this.stateT > 1.25) { this.setState('stalk'); this.cooldown = rand(1.2, 1.8); }
+  }
+
   protected orbVolley(w: CombatWorld, count: number, spread: number, dmg: number, color = 0xb040ff) {
     const hand = new THREE.Vector3();
     (this.model.j.wristL as THREE.Object3D).getWorldPosition(hand);
@@ -525,7 +600,7 @@ export class Apprentice extends Duelist {
     if (d > 7 && r < 0.45) {
       this.runSeq([{ clip: 'cast', dur: 0.9, hit: 0.55, dmg: 0, fn: (w) => this.orbVolley(w, enraged ? 5 : 3, 0.22, 11, 0xff2a5a) }]);
     } else if (d > 5 && r < 0.75) {
-      this.leap(w);
+      this.startLeap(w, 3.2);
     } else if (d > 3.5 && r < 0.4) {
       this.runSeq([{ clip: 'thrust', dur: 0.85, hit: 0.55, dmg: 16, dash: 15, range: 2.6, arc: 45, knock: 6 }]);
     } else {
@@ -533,41 +608,8 @@ export class Apprentice extends Duelist {
     }
   }
 
-  private leapFrom = new THREE.Vector3();
-  private leapTo = new THREE.Vector3();
-  private leap(w: CombatWorld) {
-    this.setState('leap');
-    this.leapFrom.copy(this.pos);
-    this.leapTo.copy(w.player.pos);
-    this.model.play('slam', 1.25);
-    w.fx.telegraph(this.leapTo.clone().setY(w.groundAt(this.leapTo.x, this.leapTo.z)), 3.2, 1.05, 0xff3020, () => {});
-    sfx.dash();
-  }
-
   protected thinkCustom(dt: number, w: CombatWorld) {
-    if (this.state === 'leap') {
-      const u = Math.min(1, this.stateT / 1.0);
-      this.vel.set(0, 0, 0);
-      this.faceToward(this.leapTo.x, this.leapTo.z, dt, 10);
-      if (u < 1) {
-        this.airborne = true;
-        const e = u * u * (3 - 2 * u);
-        this.pos.x = this.leapFrom.x + (this.leapTo.x - this.leapFrom.x) * e;
-        this.pos.z = this.leapFrom.z + (this.leapTo.z - this.leapFrom.z) * e;
-        this.pos.y = w.groundAt(this.pos.x, this.pos.z) + Math.sin(u * Math.PI) * 3.2;
-        this.trailOn = true;
-      } else if (this.airborne) {
-        this.airborne = false;
-        sfx.slam();
-        w.cam.shake(0.5);
-        w.fx.ring(this.pos.clone().setY(this.pos.y + 0.1), 0xff4020, 0.5, 4, 0.5, 0.9);
-        w.fx.sandPuff(this.pos, 30, 2.2, w.footColor ?? 0x888888);
-        w.fx.sparkBurst(this.pos.clone().setY(this.pos.y + 0.2), new THREE.Vector3(0, 1, 0), 26, 0xff5030, 8);
-        const { d } = this.toPlayer(w);
-        if (d < 3.4) w.player.receiveMelee(20, this.pos, w, { unblockable: true, knock: 10 });
-      }
-      if (this.stateT > 1.25) { this.setState('stalk'); this.cooldown = rand(1.2, 1.8); }
-    }
+    if (this.state === 'leap') this.updateLeap(dt, w, 20, 3.4);
   }
 }
 

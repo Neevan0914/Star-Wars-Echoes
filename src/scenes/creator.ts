@@ -7,6 +7,7 @@ import { goldTex, pbr, slateTex, withRepeat } from '../core/textures';
 import { BlobShadow } from '../game/vfx';
 import { sfx } from '../core/audio';
 import { clamp, damp, dampAngle } from '../core/math';
+import { CHAPTERS, loadProgress, restoreProgress } from '../game/save';
 
 const hex = (n: number) => '#' + n.toString(16).padStart(6, '0');
 
@@ -111,6 +112,7 @@ export class CreatorScene implements GameScene {
     const ui = this.ctx.hud.root;
     this.ctx.hud.show(false);
     const L = this.look;
+    const save = loadProgress();
     const swatches = (key: keyof JediLook, list: { name: string; hex: number }[], shot: Shot) =>
       `<div class="cc-sw">${list.map((c) => `<button class="${L[key] === c.hex ? 'sel' : ''}" data-k="${key}" data-v="${c.hex}" data-shot="${shot}" data-name="${c.name}" title="${c.name}" style="background:${hex(c.hex)}"></button>`).join('')}</div>`;
     const nameOf = (list: { name: string; hex?: number; id?: string }[], v: unknown) => list.find((c) => c.hex === v || c.id === v)?.name ?? '';
@@ -151,6 +153,7 @@ export class CreatorScene implements GameScene {
       </div>
       <footer class="cc-foot">
         <button class="cc-begin">Begin <span>→</span></button>
+        ${save ? `<button class="cc-continue"><span>Continue as ${save.look.name}</span><small>${CHAPTERS[save.scene]}</small></button>` : ''}
         <div class="cc-hint"><span>Drag to rotate</span><span>Scroll to zoom</span></div>
       </footer>`;
     const plate = document.createElement('div');
@@ -202,6 +205,12 @@ export class CreatorScene implements GameScene {
       input.value = this.look.name;
       this.plateName.textContent = this.look.name;
       sfx.ui();
+    });
+    p.querySelector('.cc-continue')?.addEventListener('click', () => {
+      sfx.init();
+      sfx.uiConfirm();
+      restoreProgress(this.ctx, save!);
+      this.ctx.goto(save!.scene);
     });
     p.querySelector('.cc-begin')!.addEventListener('click', () => {
       sfx.init();

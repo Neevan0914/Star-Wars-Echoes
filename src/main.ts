@@ -10,6 +10,9 @@ import { CreatorScene } from './scenes/creator';
 import { CouncilScene } from './scenes/council';
 import { TravelScene } from './scenes/travel';
 import { ArakoaScene } from './scenes/arakoa';
+import { SpaceScene } from './scenes/space';
+import { ItheraScene } from './scenes/ithera';
+import { VashkaScene } from './scenes/vashka';
 
 class Game {
   ctx: Ctx;
@@ -24,7 +27,10 @@ class Game {
     const renderer = new GameRenderer(app);
     const input = new Input(renderer.renderer.domElement);
     const hud = new HUD();
-    this.ctx = { renderer, input, hud, stats: new Stats(), look: defaultLook(), goto: (n) => this.goto(n), paused: false };
+    this.ctx = {
+      renderer, input, hud, stats: new Stats(), look: defaultLook(), goto: (n) => this.goto(n), paused: false,
+      travel: { from: 'coruscant', to: 'arakoa', next: 'arakoa', fromCaption: ['Coruscant', 'Departing the Core'], toCaption: ['Arakoa', 'Outer Rim · The Vexion Trail'] },
+    };
 
     renderer.renderer.domElement.addEventListener('click', () => {
       sfx.init();
@@ -63,6 +69,9 @@ class Game {
         case 'council': return new CouncilScene(this.ctx);
         case 'travel': return new TravelScene(this.ctx);
         case 'arakoa': return new ArakoaScene(this.ctx);
+        case 'space': return new SpaceScene(this.ctx);
+        case 'ithera': return new ItheraScene(this.ctx);
+        case 'vashka': return new VashkaScene(this.ctx);
       }
     };
     const run = async () => {
@@ -89,7 +98,7 @@ class Game {
     dt = Math.min(dt, 1 / 20);
     const s = this.current;
     if (s) {
-      if (s.wantsLock && this.ctx.paused && this.ctx.input.locked) this.setPaused(false);
+      if (this.ctx.paused && (!s.wantsLock || this.ctx.input.locked)) this.setPaused(false);
       // mouse-look needs pointer lock: if we don't have it, wait on the pause screen
       this.unlockedT = s.wantsLock && !this.ctx.input.locked && !this.switching ? this.unlockedT + dt : 0;
       if (this.unlockedT > 0.6 && !this.ctx.paused) this.setPaused(true);

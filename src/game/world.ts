@@ -14,7 +14,7 @@ import type { Stats } from './stats';
 
 const _v = new THREE.Vector3();
 
-export type ProjKind = 'bolt' | 'orb' | 'saber';
+export type ProjKind = 'bolt' | 'orb' | 'saber' | 'grenade';
 
 export class Projectile {
   mesh: THREE.Object3D;
@@ -46,6 +46,20 @@ export class Projectile {
       this.mesh = grp;
       this.radius = 0.7;
       this.life = 6;
+    } else if (kind === 'grenade') {
+      const grp = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.18, 10), new THREE.MeshStandardMaterial({ color: 0x4a5a4a, metalness: 0.6, roughness: 0.5 }));
+      body.castShadow = true;
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xb8ff3a).multiplyScalar(2.5), fog: false }));
+      cap.position.y = 0.1;
+      markBloom(cap);
+      grp.add(body, cap);
+      this.mesh = grp;
+      this.radius = 0.6;
+      this.life = 5;
+      world.scene.add(this.mesh);
+      this.pos.copy(pos);
+      return;
     } else {
       const grp = new THREE.Group();
       const b = new Blade(color, 1.0);
@@ -68,6 +82,16 @@ export class Projectile {
 
   reflect(w: CombatWorld, speedMul = 1.2) {
     if (this.kind === 'saber') return;
+    if (this.kind === 'grenade') {
+      // knocked back in an arc toward whoever threw it
+      this.friendly = true;
+      const o = this.owner && this.owner.alive ? this.owner.pos : this.pos.clone().addScaledVector(this.vel.clone().setY(0).normalize(), -10);
+      const dx = o.x - this.pos.x, dz = o.z - this.pos.z, d = Math.hypot(dx, dz) || 1;
+      const T = Math.max(0.5, d / 16);
+      this.vel.set(dx / T, 0.5 * 16 * T, dz / T);
+      sfx.deflect();
+      return;
+    }
     this.friendly = true;
     sfx.deflect();
     const sp = this.vel.length() * speedMul;
@@ -84,6 +108,32 @@ export class Projectile {
   update(dt: number, w: CombatWorld) {
     this.t += dt;
     this.life -= dt;
+    if (this.kind === 'grenade') {
+      this.vel.y -= 16 * dt;
+      this.pos.addScaledVector(this.vel, dt);
+      this.mesh.position.copy(this.pos);
+      this.mesh.rotation.x += dt * 9; this.mesh.rotation.z += dt * 5;
+      const g = w.groundAt(this.pos.x, this.pos.z);
+      let boom = this.pos.y <= g + 0.08 || this.life <= 0;
+      if (!this.friendly) {
+        const pl = w.player;
+        if (pl.alive && Math.hypot(pl.pos.x - this.pos.x, pl.pos.z - this.pos.z) < 0.7 && Math.abs(pl.pos.y + 1 - this.pos.y) < 1.1) boom = true;
+      } else {
+        for (const e of w.enemies) if (e.alive && Math.hypot(e.pos.x - this.pos.x, e.pos.z - this.pos.z) < e.radius + 0.6 && this.pos.y < e.pos.y + 2) boom = true;
+      }
+      if (boom) {
+        const at = this.pos.clone(); at.y = g;
+        if (this.friendly) {
+          for (const e of w.enemies) if (e.alive && Math.hypot(e.pos.x - at.x, e.pos.z - at.z) < 3) e.takeDamage(this.dmg * 3, new THREE.Vector3(e.pos.x - at.x, 0, e.pos.z - at.z).normalize(), 5, w, false);
+          w.fx.sparkBurst(at.clone().setY(at.y + 0.3), new THREE.Vector3(0, 1, 0), 24, 0xb8ff3a, 7);
+          sfx.explode();
+        } else {
+          w.spawnGas(at, 3.2, 6.5, this.dmg);
+        }
+        this.kill();
+      }
+      return;
+    }
     if (this.kind === 'orb' && !this.friendly) {
       // gentle homing toward player chest
       const p = w.player.pos;
@@ -167,6 +217,41 @@ export class Projectile {
   }
 }
 
+/** Lingering Nihil gas: damages the player over time while inside. */
+export class GasCloud {
+  t = 0;
+  alive = true;
+  private tick = 0;
+  private ring: THREE.Mesh;
+  constructor(private w: CombatWorld, public pos: THREE.Vector3, public r: number, public life: number, public dps: number) {
+    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 40), new THREE.MeshBasicMaterial({ color: 0x9acc40, transparent: true, opacity: 0.35, depthWrite: false }));
+    this.ring.rotation.x = -Math.PI / 2;
+    this.ring.position.copy(pos).setY(pos.y + 0.05);
+    this.ring.scale.setScalar(r);
+    w.scene.add(this.ring);
+    sfx.gasHiss();
+    w.fx.sandPuff(pos, 18, 1.6, 0x8fa05a);
+  }
+  update(dt: number) {
+    const w = this.w;
+    this.t += dt;
+    const fade = Math.min(1, (this.life - this.t) / 1.2);
+    (this.ring.material as THREE.MeshBasicMaterial).opacity = 0.3 * fade;
+    if (Math.random() < 0.7 * fade) {
+      const a = rand(0, Math.PI * 2), rr = Math.sqrt(Math.random()) * this.r;
+      w.fx.dust.emit({ pos: new THREE.Vector3(this.pos.x + Math.cos(a) * rr, this.pos.y + rand(0.1, 1.2), this.pos.z + Math.sin(a) * rr), vel: new THREE.Vector3(rand(-0.3, 0.3), rand(0.1, 0.4), rand(-0.3, 0.3)), life: rand(1.2, 2.2), size: rand(0.9, 1.6), color: new THREE.Color(0x9ab060), alpha: 0.32, drag: 0.6, grow: 0.8 });
+    }
+    const pl = w.player;
+    if (pl.alive && distXZ(pl.pos, this.pos) < this.r) {
+      pl.takeDot(this.dps * dt, w);
+      this.tick -= dt;
+      if (this.tick <= 0) { this.tick = 0.7; w.hud.damageNumber(pl.pos.clone().setY(pl.pos.y + 2), w.cam.camera, `-${Math.round(this.dps * 0.7)}`, 'player'); w.hud.hurtFlash(0.1); }
+    }
+    if (this.t >= this.life) this.remove();
+  }
+  remove() { this.alive = false; this.ring.parent?.remove(this.ring); }
+}
+
 export class Pickup {
   group = new THREE.Group();
   alive = true;
@@ -235,6 +320,9 @@ export class CombatWorld {
   enemies: Enemy[] = [];
   projectiles: Projectile[] = [];
   pickups: Pickup[] = [];
+  hazards: GasCloud[] = [];
+  /** True while a Force-feeding creature is close: Force powers fail and the meter drains. */
+  forceSuppressed = false;
   hitstopT = 0;
   slowmo = 1;
   private slowmoT = 0;
@@ -283,6 +371,8 @@ export class CombatWorld {
     return best;
   }
 
+  spawnGas(pos: THREE.Vector3, r: number, life: number, dps: number) { this.hazards.push(new GasCloud(this, pos.clone(), r, life, dps)); }
+
   spawnPickup(kind: 'health' | 'force', pos: THREE.Vector3) { this.pickups.push(new Pickup(this, kind, pos)); }
 
   spawnProjectile(kind: ProjKind, pos: THREE.Vector3, vel: THREE.Vector3, dmg: number, owner: Enemy | null, color?: number) {
@@ -300,12 +390,15 @@ export class CombatWorld {
 
   update(sdt: number) {
     this.time += sdt;
+    this.forceSuppressed = this.enemies.some((e) => e.alive && e.suppressRadius > 0 && distXZ(e.pos, this.player.pos) < e.suppressRadius);
     this.player.update(sdt, this);
     let attackers = 0;
     for (const e of this.enemies) { e.update(sdt, this); if (e.alive && e.holdsToken) attackers++; }
     this.attackTokens = attackers;
     for (const p of this.projectiles) if (p.alive) p.update(sdt, this);
     this.projectiles = this.projectiles.filter((p) => p.alive);
+    for (const h of this.hazards) if (h.alive) h.update(sdt);
+    this.hazards = this.hazards.filter((h) => h.alive);
     for (const p of this.pickups) if (p.alive) p.update(sdt);
     this.pickups = this.pickups.filter((p) => p.alive);
     this.enemies = this.enemies.filter((e) => !e.removed);
@@ -329,6 +422,9 @@ export class CombatWorld {
     this.projectiles = [];
     for (const p of this.pickups) p.remove();
     this.pickups = [];
+    for (const h of this.hazards) h.remove();
+    this.hazards = [];
+    this.forceSuppressed = false;
     this.fx.clear();
     this.attackTokens = 0;
   }

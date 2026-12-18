@@ -70,10 +70,57 @@ export class HUD {
       <kbd>F</kbd> Toggle saber &nbsp; <kbd>H</kbd> Hide help &nbsp; <kbd>Esc</kbd> Pause`;
 
     this.hud.append(status, ab, obj, this.boss, this.toastEl, this.promptEl, this.subEl, this.dialogEl, this.reticle, this.help, this.dmgLayer);
-    this.root.append(this.lowhp, this.vignette, this.hud, this.fade);
+    this.root.append(this.lowhp, this.vignette, this.vignetteDread, this.hud, this.fade);
   }
 
   show(on: boolean) { this.hud.classList.toggle('show', on); }
+
+  private chapterEl = el('div', 'chapter');
+  /** Centered chapter title card that fades in and out. */
+  chapter(kicker: string, title: string, dur = 4) {
+    if (!this.chapterEl.parentElement) this.root.append(this.chapterEl);
+    this.chapterEl.innerHTML = `<div class="k">${kicker}</div><div class="t">${title}</div>`;
+    this.chapterEl.classList.remove('show');
+    void this.chapterEl.offsetWidth;
+    this.chapterEl.classList.add('show');
+    setTimeout(() => this.chapterEl.classList.remove('show'), dur * 1000);
+  }
+
+  private terrorLevel = -1;
+  /** Drains color from the view while a Force-feeding creature is near (0..1). */
+  setTerror(k: number) {
+    const q = Math.round(k * 20) / 20;
+    if (q === this.terrorLevel) return;
+    this.terrorLevel = q;
+    const cv = document.querySelector('#app canvas') as HTMLElement | null;
+    if (cv) cv.style.filter = q > 0 ? `saturate(${1 - q * 0.75}) brightness(${1 - q * 0.12})` : '';
+    this.vignetteDread.style.opacity = String(q);
+  }
+  private vignetteDread = (() => { const v = el('div', 'dread'); return v; })();
+
+  /** Replace the ability slots (e.g. starfighter controls in space). */
+  configureAbilities(list: { id: string; key: string; icon: string; name: string }[]) {
+    const wrap = this.hud.querySelector('.abilities') as HTMLElement;
+    wrap.innerHTML = '';
+    this.abilities = {};
+    for (const a of list) {
+      const r = el('div', 'ability', `<span class="key">${a.key}</span><span class="ic">${a.icon}</span><span class="nm">${a.name}</span>`);
+      const cd = el('div', 'cd'); r.append(cd); wrap.append(r);
+      this.abilities[a.id] = { root: r, cd };
+    }
+  }
+  defaultAbilities() {
+    this.configureAbilities([{ id: 'push', key: 'Q', icon: '✋', name: 'Push' }, { id: 'heal', key: 'E', icon: '✚', name: 'Heal' }, { id: 'dodge', key: '␣', icon: '↻', name: 'Roll' }]);
+  }
+  private defaultHelp = '';
+  setHelp(html: string | null) {
+    if (!this.defaultHelp) this.defaultHelp = this.help.innerHTML;
+    this.help.innerHTML = html ?? this.defaultHelp;
+  }
+  setBarLabels(top: string, second: string) {
+    (this.hud.querySelector('.bar.hp') as HTMLElement).dataset.name = top;
+    (this.hud.querySelector('.bar.force') as HTMLElement).dataset.name = second;
+  }
   showCombatUI(on: boolean) {
     for (const k in this.abilities) this.abilities[k].root.parentElement!.style.display = on ? '' : 'none';
     (this.hud.querySelector('.status') as HTMLElement).style.display = on ? '' : 'none';

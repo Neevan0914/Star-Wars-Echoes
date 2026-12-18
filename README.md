@@ -19,13 +19,25 @@ download it and open it in Chrome, Edge or Firefox; no server or internet needed
 
 ## Story
 
-1. **Forge your Jedi** — name, robes, skin tone, hair/hood, kyber crystal color and hilt style, with a live rotating preview.
-2. **The High Council** — walk into the sunlit Council chamber on Coruscant and receive your mission: hunt down the Sith Lord **Darth Vexion**.
-3. **The journey** — depart Coruscant, jump to hyperspace, and arrive over the desert world **Arakoa** (press Space to skip).
-4. **Arakoa** — fight through the Landing Flats and the Rakkan scavenger camp, defeat the Sith apprentice **Vael Morrin** in the Ruins of Kesh-Tal…
-5. **…and face Darth Vexion** in his Sanctum: a three-phase duel (saber combos → saber-staff, thrown saber and Force lightning → ground eruptions and dark-orb volleys).
+**Chapter I · The Sith of Arakoa**
+1. **Forge your Jedi** — name, robes, skin tone, hair/hood, kyber crystal color and hilt style, with a live preview.
+2. **The High Council** — receive your mission on Coruscant: hunt down the Sith Lord **Darth Vexion**.
+3. **Arakoa** — fight scavengers, defeat the Sith apprentice **Vael Morrin**, then Vexion himself in a three-phase duel.
 
-Dying respawns you at the last checkpoint beacon with full health and Force; the current area's enemies reset. XP and levels are kept.
+**Chapter II · Ambush on the Paths** — a space battle in the Kur Nebula. Fly your starfighter against Nihil
+Strikers, stop the bombers hunting the medical frigate *Hesper's Light*, then destroy a Nihil Stormship's shield
+turrets and reactor core.
+
+**Chapter III · The Nameless** — on the rain-soaked jungle world **Ithera**, retake an overrun Republic outpost from
+Nihil raiders (rifle Strikes, axe-wielding Marauders, gas grenadiers), then face the **Nameless**: a Force-feeding
+creature that drains your Force and makes your powers fail while you are near it.
+
+**Chapter IV · The Eye of the Nihil** — on the ash world **Vashka**, fight through the Path-engine yards, defeat
+Tempest Runner Dravva Kell, and confront **Marchion Ro**, the Eye of the Nihil (pistol volleys, gas storms,
+Path-jump blinks and Force-dampening pulses).
+
+Dying respawns you at the last checkpoint with full health and Force; the current area resets. XP and levels are
+kept. Your progress is saved at the start of each chapter, and the menu offers **Continue**.
 
 ## Controls
 
@@ -43,6 +55,10 @@ Dying respawns you at the last checkpoint beacon with full health and Force; the
 | H | Toggle controls panel |
 | Esc | Pause / release mouse |
 
+**Starfighter (Chapter II):** mouse steers, <kbd>A</kbd>/<kbd>D</kbd> roll, <kbd>W</kbd>/<kbd>S</kbd> throttle,
+<kbd>Shift</kbd> boost, left click lasers, hold right click to lock on and release to fire a homing torpedo,
+<kbd>Space</kbd> evasive barrel roll, <kbd>Tab</kbd> cycle targets.
+
 Defeated enemies grant XP; each level raises max health, saber damage and Force regeneration.
 
 ## Tech notes
@@ -52,6 +68,8 @@ Defeated enemies grant XP; each level raises max health, saber damage and Force 
 - `src/core/textures.ts` — procedural CanvasTexture albedo / bump / roughness sets (sand, sandstone, marble, slate, gold, cloth…).
 - `src/core/audio.ts` — synthesized Web Audio SFX (saber hum that follows swing speed, clashes, blasters, Force powers, wind).
 - `src/game/` — rigged procedural humanoids with keyframed pose clips, lightsabers + trail ribbons, particles, player, enemies, combat world.
-- `src/scenes/` — character creator, Council chamber, travel cinematic, Arakoa.
+- `src/scenes/` — character creator, Council chamber, travel cinematic, the space battle, and the ground levels
+  (`level.ts` is the shared zone/checkpoint engine used by Arakoa, Ithera and Vashka).
+- `src/game/nihil.ts` — Nihil raiders, the Nameless creature, the Tempest Runner and Marchion Ro.
 
-Append `?scene=council`, `?scene=travel` or `?scene=arakoa` to the URL to jump straight to a scene while testing.
+Append `?scene=council`, `?scene=arakoa`, `?scene=space`, `?scene=ithera` or `?scene=vashka` to the URL to jump straight to a scene while testing.

@@ -273,7 +273,8 @@ export function radialTex(key: string, stops: [number, string][], size = 128): T
 export const blobShadowTex = () => radialTex('blob', [[0, 'rgba(20,16,30,0.85)'], [0.45, 'rgba(20,16,30,0.45)'], [1, 'rgba(20,16,30,0)']]);
 export const glowTex = () => radialTex('glow', [[0, 'rgba(255,255,255,1)'], [0.25, 'rgba(255,255,255,0.6)'], [1, 'rgba(255,255,255,0)']]);
 
-export function planetTex(kind: 'coruscant' | 'arakoa'): { map: THREE.Texture; emissive?: THREE.Texture } {
+export type PlanetKind = 'coruscant' | 'arakoa' | 'ithera' | 'vashka';
+export function planetTex(kind: PlanetKind): { map: THREE.Texture; emissive?: THREE.Texture } {
   const key = 'planet_' + kind;
   const w = 1024, h = 512;
   const mk = () => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
@@ -292,6 +293,19 @@ export function planetTex(kind: 'coruscant' | 'arakoa'): { map: THREE.Texture; e
         c = mix(c, TERRACOTTA, sstep(0.6, 0.8, n2.fbm(u * 12, v * 6, 4, 12) * 0.5 + 0.5) * 0.5);
         const pole = sstep(0.42, 0.5, Math.abs(v - 0.5));
         c = mix(c, hex(0xf1dfc2), pole * 0.6);
+      } else if (kind === 'ithera') {
+        const f = n1.fbm(u * 8, v * 4, 6, 8) * 0.5 + 0.5;
+        const land = sstep(0.48, 0.56, f);
+        c = mix(hex(0x1f4a5c), mix(hex(0x2f5a3a), hex(0x5a6e44), n2.fbm(u * 20, v * 10, 4, 20) * 0.5 + 0.5), land);
+        const cloud = sstep(0.52, 0.75, n3.fbm(u * 10 + n1.noise2(u * 3, v * 3, 3), v * 6, 5, 10) * 0.5 + 0.5);
+        c = mix(c, hex(0xe6ece8), cloud * 0.85);
+      } else if (kind === 'vashka') {
+        const f = n1.fbm(u * 10, v * 5, 6, 10) * 0.5 + 0.5;
+        c = mix(hex(0x1c1a1e), hex(0x4a4048), f);
+        const crack = Math.pow(n2.ridge(u * 14, v * 7, 4, 14), 7);
+        const ash = sstep(0.55, 0.8, n3.fbm(u * 6, v * 3, 4, 6) * 0.5 + 0.5);
+        c = mix(c, hex(0x8a7e78), ash * 0.4);
+        e = [crack * 1.0, crack * 0.32, crack * 0.06];
       } else {
         const f = n1.fbm(u * 16, v * 8, 5, 16) * 0.5 + 0.5;
         const grid = (Math.abs(Math.sin(u * Math.PI * 180)) > 0.97 || Math.abs(Math.sin(v * Math.PI * 90)) > 0.97) ? 1 : 0;
@@ -309,7 +323,7 @@ export function planetTex(kind: 'coruscant' | 'arakoa'): { map: THREE.Texture; e
   const map = new THREE.CanvasTexture(cA); map.colorSpace = THREE.SRGBColorSpace;
   const emissive = new THREE.CanvasTexture(cE); emissive.colorSpace = THREE.SRGBColorSpace;
   void key;
-  return { map, emissive: kind === 'coruscant' ? emissive : undefined };
+  return { map, emissive: kind === 'coruscant' || kind === 'vashka' ? emissive : undefined };
 }
 
 /** Standard PBR material built from a procedural set. */
@@ -323,5 +337,97 @@ export function pbr(set: TexSet, opts: THREE.MeshStandardMaterialParameters & { 
     roughness: 1,
     metalness: 0,
     ...rest,
+  });
+}
+
+// ---------------------------------------------------------------- Nihil campaign worlds
+/** Wet jungle floor: dark loam, moss patches, glossy puddles. */
+export function mossTex(): TexSet {
+  return buildSet('moss', 512, 1, (u, v) => {
+    const f = n1.fbm(u * 6, v * 6, 5, 6) * 0.5 + 0.5;
+    const moss = sstep(0.45, 0.65, n2.fbm(u * 10, v * 10, 4, 10) * 0.5 + 0.5);
+    const puddle = sstep(0.68, 0.74, n3.fbm(u * 4, v * 4, 4, 4) * 0.5 + 0.5);
+    const grain = n1.noise2(u * 200, v * 200, 200) * 0.5 + 0.5;
+    let c = mix(hex(0x3a3226), hex(0x4e5a34), moss);
+    c = mix(c, hex(0x6a7a48), moss * f * 0.4);
+    c = mul(c, 0.85 + grain * 0.2);
+    c = mix(c, hex(0x2a3034), puddle * 0.7);
+    return { c, h: 0.5 + moss * 0.3 + grain * 0.2 - puddle * 0.5, r: 0.9 - puddle * 0.75 };
+  });
+}
+
+/** Volcanic basalt: near-black stone, ash dusting and hairline cracks. */
+export function basaltTex(): TexSet {
+  return buildSet('basalt', 512, 1, (u, v) => {
+    const f = n1.fbm(u * 6, v * 6, 5, 6) * 0.5 + 0.5;
+    const cell = n2.ridge(u * 8, v * 8, 4, 8);
+    const crack = Math.pow(cell, 9);
+    const ash = sstep(0.5, 0.75, n3.fbm(u * 5, v * 5, 4, 5) * 0.5 + 0.5);
+    const grain = n1.noise2(u * 220, v * 220, 220) * 0.5 + 0.5;
+    let c = mix(hex(0x2a282c), hex(0x3c383c), f);
+    c = mix(c, hex(0x7a726c), ash * 0.55);
+    c = mul(c, 0.85 + grain * 0.2);
+    c = mix(c, hex(0x120f10), crack * 0.8);
+    return { c, h: 0.6 - crack * 0.6 + grain * 0.2 + ash * 0.1, r: 0.85 - ash * 0.1 };
+  });
+}
+
+/** Glow map for basalt: thin ember seams for emissiveMap (kept dim; no bloom). */
+export function emberTex(): THREE.CanvasTexture {
+  const set = buildSet('ember', 512, 1, (u, v) => {
+    const cell = n2.ridge(u * 8, v * 8, 4, 8);
+    const crack = Math.pow(cell, 14) * sstep(0.45, 0.7, n1.fbm(u * 3, v * 3, 3, 3) * 0.5 + 0.5);
+    return { c: [crack, crack * 0.35, crack * 0.08], h: 0, r: 0 };
+  });
+  return set.map;
+}
+
+/** Equirectangular nebula sky for space: muted indigo, teal and dusty rose gas with stars. */
+export function nebulaTex(): THREE.CanvasTexture {
+  const w = 1024, h = 512;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(w, h);
+  const A = hex(0x0b0d18), B = hex(0x2a3a5a), C = hex(0x2f6a6e), D = hex(0x7a4a5e);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const u = x / w, v = y / h;
+      const band = Math.exp(-Math.pow((v - 0.52 + n1.noise2(u * 3, 0.5, 3) * 0.08) * 4.5, 2));
+      const f1 = n1.fbm(u * 6, v * 3, 6, 6) * 0.5 + 0.5;
+      const f2 = n2.fbm(u * 10 + 4, v * 5, 5, 10) * 0.5 + 0.5;
+      const f3 = n3.fbm(u * 4, v * 2, 4, 4) * 0.5 + 0.5;
+      let col = A;
+      col = mix(col, B, sstep(0.35, 0.8, f1) * (0.35 + band * 0.65));
+      col = mix(col, C, sstep(0.55, 0.85, f2) * band * 0.7);
+      col = mix(col, D, sstep(0.6, 0.9, f3) * band * 0.55);
+      const dark = sstep(0.55, 0.75, n2.fbm(u * 12, v * 6, 4, 12) * 0.5 + 0.5) * band;
+      col = mul(col, 1 - dark * 0.55);
+      const star = n3.noise2(u * 900, v * 450, 900);
+      const st = star > 0.86 ? (star - 0.86) * 7 : 0;
+      const i = (y * w + x) * 4;
+      img.data[i] = sat(col[0] + st) * 255; img.data[i + 1] = sat(col[1] + st) * 255; img.data[i + 2] = sat(col[2] + st * 1.1) * 255; img.data[i + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.mapping = THREE.EquirectangularReflectionMapping;
+  return t;
+}
+
+/** Patchwork starship plating for Nihil craft: mismatched panels, scorch marks, rivets. */
+export function patchTex(): TexSet {
+  return buildSet('patch', 512, 1, (u, v) => {
+    const px = Math.floor(u * 5 + n1.noise2(v * 3, 0.3, 3) * 0.6), py = Math.floor(v * 7);
+    const id = ((px * 73856093) ^ (py * 19349663)) >>> 0;
+    const tint = (id % 5) / 4;
+    const fx = (u * 5) % 1, fy = (v * 7) % 1;
+    const seam = Math.min(fx, 1 - fx, fy, 1 - fy) < 0.02 ? 1 : 0;
+    const scorch = sstep(0.6, 0.85, n2.fbm(u * 5, v * 5, 4, 5) * 0.5 + 0.5);
+    const grain = n3.noise2(u * 180, v * 180, 180) * 0.5 + 0.5;
+    let c = mix(hex(0x8a8478), hex(0xb7ae9c), tint);
+    c = mix(c, hex(0x2a2420), scorch * 0.6);
+    c = mul(c, (0.88 + grain * 0.14) * (1 - seam * 0.45));
+    return { c, h: 0.6 - seam * 0.5 + grain * 0.15, r: 0.5 + scorch * 0.4 + tint * 0.1 };
   });
 }
