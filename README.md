@@ -13,6 +13,10 @@ npm run dev
 
 Then open the printed local URL (usually http://localhost:5173). `npm run build` produces a static build in `dist/`.
 
+**Single-file version:** `echoes-of-the-light.html` in the repo root is the whole game in one self-contained file —
+download it and open it in Chrome, Edge or Firefox; no server or internet needed. Regenerate it after changes with
+`npm run build:single`.
+
 ## Story
 
 1. **Forge your Jedi** — name, robes, skin tone, hair/hood, kyber crystal color and hilt style, with a live rotating preview.
